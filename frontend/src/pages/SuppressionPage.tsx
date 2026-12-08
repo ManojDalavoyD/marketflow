@@ -1,0 +1,163 @@
+import { useEffect, useState, type FormEvent } from 'react'
+import { apiRequest } from '../api/client'
+import { Button, Card, EmptyState, Input, Select, StatusBadge, useToast } from '../components/ui'
+
+interface SuppressionListItem {
+  id: number
+  list_type: string
+  version: number
+  name: string
+  status: string
+  record_count: number
+}
+
+interface ExclusionItem {
+  id: number
+  product_code: string
+  excluded_state: string
+  reason: string
+}
+
+export function SuppressionPage() {
+  const { notify } = useToast()
+  const [lists, setLists] = useState<SuppressionListItem[]>([])
+  const [exclusions, setExclusions] = useState<ExclusionItem[]>([])
+
+  const [productCode, setProductCode] = useState('TERM_LIFE_A')
+  const [excludedState, setExcludedState] = useState('NY')
+  const [reason, setReason] = useState('Product not filed in state')
+
+  const [listType, setListType] = useState('DO_NOT_MAIL')
+  const [listName, setListName] = useState('Weekly DNM List')
+  const [sampleEntry, setSampleEntry] = useState('JANE,DOE,99 ELM ST,60601')
+
+  function load() {
+    apiRequest<SuppressionListItem[]>('/api/v1/suppression/lists').then(setLists)
+    apiRequest<ExclusionItem[]>('/api/v1/suppression/exclusions').then(setExclusions)
+  }
+
+  useEffect(load, [])
+
+  async function addExclusion(e: FormEvent) {
+    e.preventDefault()
+    try {
+      await apiRequest('/api/v1/suppression/exclusions', {
+        method: 'POST',
+        body: JSON.stringify({
+          product_code: productCode,
+          excluded_state: excludedState.toUpperCase(),
+          reason,
+        }),
+      })
+      notify('success', 'State/product exclusion created')
+      load()
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Failed to create exclusion')
+    }
+  }
+
+  async function addSuppressionList(e: FormEvent) {
+    e.preventDefault()
+    const [fn, ln, addr, zip5] = sampleEntry.split(',').map((s) => s.trim())
+    try {
+      await apiRequest('/api/v1/suppression/lists', {
+        method: 'POST',
+        body: JSON.stringify({
+          list_type: listType,
+          name: listName,
+          entries: [{ std_first_name: fn, std_last_name: ln, std_address_line_1: addr, zip5 }],
+        }),
+      })
+      notify('success', 'Suppression list submitted for maker-checker approval')
+      load()
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Failed to upload suppression list')
+    }
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+      <div>
+        <h1>Suppression Lists & Regulatory Exclusions</h1>
+        <p style={{ color: 'var(--color-text-secondary)', fontSize: 13, marginTop: 4 }}>
+          Maintain do-not-mail, deceased, existing customer & prior responder lists plus state/product rules
+        </p>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 24 }}>
+        <Card title="Upload Suppression List (Maker-Checker)">
+          <form onSubmit={addSuppressionList} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <Select label="List Type" value={listType} onChange={(e) => setListType(e.target.value)}>
+              <option value="DO_NOT_MAIL">DO_NOT_MAIL</option>
+              <option value="DECEASED">DECEASED</option>
+              <option value="EXISTING_CUSTOMER">EXISTING_CUSTOMER</option>
+              <option value="PRIOR_RESPONDER">PRIOR_RESPONDER</option>
+            </Select>
+            <Input label="List Name" value={listName} onChange={(e) => setListName(e.target.value)} required />
+            <Input
+              label="Entry (FIRST,LAST,ADDRESS,ZIP5)"
+              value={sampleEntry}
+              onChange={(e) => setSampleEntry(e.target.value)}
+              required
+            />
+            <Button type="submit">Submit List for Approval</Button>
+          </form>
+        </Card>
+
+        <Card title="Add State / Product Exclusion">
+          <form onSubmit={addExclusion} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <Input label="Product Code" value={productCode} onChange={(e) => setProductCode(e.target.value)} required />
+            <Input label="Excluded US State (2-letter)" maxLength={2} value={excludedState} onChange={(e) => setExcludedState(e.target.value)} required />
+            <Input label="Regulatory Reason" value={reason} onChange={(e) => setReason(e.target.value)} required />
+            <Button type="submit" variant="secondary">Add Exclusion Rule</Button>
+          </form>
+        </Card>
+      </div>
+
+      <Card title="Suppression Lists">
+        {lists.length === 0 ? (
+          <EmptyState title="No suppression lists" description="Upload a suppression list above." />
+        ) : (
+          <div className="mf-table-wrap">
+            <table className="mf-table">
+              <thead>
+                <tr><th>ID</th><th>Type</th><th>Name</th><th>Version</th><th>Records</th><th>Status</th></tr>
+              </thead>
+              <tbody>
+                {lists.map((l) => (
+                  <tr key={l.id}>
+                    <td>#{l.id}</td><td style={{ fontWeight: 600 }}>{l.list_type}</td><td>{l.name}</td>
+                    <td>v{l.version}</td><td>{l.record_count}</td><td><StatusBadge status={l.status} /></td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      <Card title="State / Product Regulatory Exclusions">
+        {exclusions.length === 0 ? (
+          <EmptyState title="No state exclusions" description="Add a state/product exclusion above." />
+        ) : (
+          <div className="mf-table-wrap">
+            <table className="mf-table">
+              <thead>
+                <tr><th>Product</th><th>State</th><th>Reason</th></tr>
+              </thead>
+              <tbody>
+                {exclusions.map((ex) => (
+                  <tr key={ex.id}>
+                    <td style={{ fontWeight: 600 }}>{ex.product_code}</td>
+                    <td><StatusBadge status={ex.excluded_state} /></td>
+                    <td>{ex.reason}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  )
+}
