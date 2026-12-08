@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -12,18 +14,33 @@ from app.api.routes.rules import router as rules_router
 from app.api.routes.runs import router as runs_router
 from app.api.routes.suppression import router as suppression_router
 from app.core.config import get_settings
+from app.db.init_db import init_db, seed_initial_data
 
 settings = get_settings()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    if settings.app_env != "test":
+        try:
+            init_db()
+            seed_initial_data()
+        except Exception:
+            # Tests or environments without DB ready at import time handle DB via fixtures
+            pass
+    yield
+
 
 app = FastAPI(
     title=settings.app_name,
     version="0.1.0",
     description="MarketFlow Enterprise Direct-Mail Data Processing Platform",
+    lifespan=lifespan,
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
