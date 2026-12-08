@@ -1,6 +1,8 @@
 from datetime import date
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel
 from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import check_partner_access, get_accessible_partner_ids, require_roles
@@ -9,8 +11,15 @@ from app.models.rules import RuleSet
 from app.models.user import RoleEnum, User
 from app.schemas.rules import RuleSetCreate, RuleSetResponse
 from app.services.rules_service import create_rule_set, resolve_effective_rule_set
+from app.services.sandbox_service import run_rules_sandbox
 
 router = APIRouter(prefix="/api/v1/rules", tags=["rules"])
+
+
+class SandboxRequest(BaseModel):
+    run_id: int
+    draft_config: dict[str, Any] | None = None
+    draft_tolerances: list[dict[str, Any]] | None = None
 
 
 @router.post("/rule-sets", response_model=RuleSetResponse, status_code=status.HTTP_201_CREATED)
@@ -65,3 +74,26 @@ def get_effective_rules(
             detail="No active RuleSet found for the requested partner/date",
         )
     return rs
+
+
+@router.post("/sandbox")
+def execute_rules_sandbox(
+    payload: SandboxRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST)
+    ),
+) -> dict[str, Any]:
+    """Dry-run draft rules/tolerances against a past run without modifying production data."""
+    from app.models.run import Run
+
+    target = db.query(Run).filter(Run.id == payload.run_id).first()
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    check_partner_access(current_user, target.partner_id)
+    return run_rules_sandbox(
+        db,
+        run_id=payload.run_id,
+        draft_config=payload.draft_config,
+        draft_tolerances=payload.draft_tolerances,
+    )

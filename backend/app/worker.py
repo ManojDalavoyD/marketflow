@@ -1,6 +1,9 @@
+from celery.schedules import crontab
+
 from celery import Celery
 
 from app.core.config import get_settings
+from app.db.session import SessionLocal
 
 settings = get_settings()
 
@@ -16,4 +19,53 @@ celery_app.conf.update(
     result_serializer="json",
     timezone="UTC",
     enable_utc=True,
+    beat_schedule={
+        "poll-partner-s3-landing": {
+            "task": "app.worker.poll_landing_buckets_task",
+            "schedule": crontab(minute="*/15"),
+        },
+        "daily-retention-purge": {
+            "task": "app.worker.run_retention_purge_task",
+            "schedule": crontab(hour=2, minute=0),
+        },
+    },
 )
+
+
+@celery_app.task(name="app.worker.execute_run_task")
+def execute_run_task(run_id: int, override_stop: bool = False) -> dict[str, str | int]:
+    from app.models.run import Run
+    from app.services.run_service import execute_pipeline_for_run
+
+    db = SessionLocal()
+    try:
+        run = db.query(Run).filter(Run.id == run_id).first()
+        if run is None:
+            return {"status": "not_found", "run_id": run_id}
+        result = execute_pipeline_for_run(db, run=run, actor=None, override_stop=override_stop)
+        return {"run_id": result.id, "status": result.status.value}
+    finally:
+        db.close()
+
+
+@celery_app.task(name="app.worker.poll_landing_buckets_task")
+def poll_landing_buckets_task() -> dict[str, int]:
+    from app.services.intake_service import poll_all_partners_landing
+
+    db = SessionLocal()
+    try:
+        runs = poll_all_partners_landing(db)
+        return {"runs_triggered": len(runs)}
+    finally:
+        db.close()
+
+
+@celery_app.task(name="app.worker.run_retention_purge_task")
+def run_retention_purge_task() -> dict[str, int]:
+    from app.services.operations_service import execute_retention_purge
+
+    db = SessionLocal()
+    try:
+        return execute_retention_purge(db, actor=None)
+    finally:
+        db.close()

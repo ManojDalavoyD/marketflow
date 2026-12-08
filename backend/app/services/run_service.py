@@ -44,6 +44,7 @@ from app.pipeline.engine import (
 )
 from app.services.approval_service import create_approval_request
 from app.services.audit_service import log_audit_event
+from app.services.notification_service import notify_run_event
 from app.services.rules_service import DEFAULT_RULE_CONFIG, resolve_effective_rule_set
 from app.services.storage import StorageBackend, compute_sha256, get_storage_backend
 
@@ -528,6 +529,13 @@ def execute_pipeline_for_run(
     )
     db.commit()
     db.refresh(run)
+    notify_run_event(
+        to_email=partner.contact_email,
+        run_id=run.id,
+        partner_code=partner.code,
+        status=run.status.value,
+        detail=f"In={run.total_in}, Mailable={run.total_mailable}, Rejected={run.total_rejected}",
+    )
     return run
 
 
@@ -545,6 +553,13 @@ def _pause_for_review(db: Session, run: Run, step_name: str, actor: User | None)
     )
     db.commit()
     db.refresh(run)
+    notify_run_event(
+        to_email=None,
+        run_id=run.id,
+        partner_code=str(run.partner_id),
+        status=run.status.value,
+        detail=f"Paused at step '{step_name}' due to stop_pct tolerance breach.",
+    )
     return run
 
 
