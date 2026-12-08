@@ -127,6 +127,18 @@ def decide_approval_request(
                 new_value={"list_type": supp_list.list_type.value, "version": supp_list.version},
             )
 
+    if (
+        approve
+        and approval.request_type == ApprovalTypeEnum.STOPPED_RUN_OVERRIDE
+        and approval.entity_type == "run"
+    ):
+        from app.models.run import Run
+        from app.services.run_service import execute_pipeline_for_run
+
+        target_run = db.query(Run).filter(Run.id == int(approval.entity_id)).first()
+        if target_run is not None:
+            execute_pipeline_for_run(db, run=target_run, actor=checker, override_stop=True)
+
     db.commit()
     db.refresh(approval)
     return approval
