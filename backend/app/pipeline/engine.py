@@ -1,0 +1,525 @@
+import io
+import re
+from datetime import date, timedelta
+from typing import Any
+
+import polars as pl
+
+VALID_US_STATES: frozenset[str] = frozenset(
+    {
+        "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA",
+        "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD",
+        "MA", "MI", "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ",
+        "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC",
+        "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY", "DC",
+    }
+)
+
+STREET_REPLACEMENTS: list[tuple[str, str]] = [
+    (r"\bNORTH\b", "N"),
+    (r"\bSOUTH\b", "S"),
+    (r"\bEAST\b", "E"),
+    (r"\bWEST\b", "W"),
+    (r"\bSTREET\b", "ST"),
+    (r"\bAVENUE\b", "AVE"),
+    (r"\bBOULEVARD\b", "BLVD"),
+    (r"\bROAD\b", "RD"),
+    (r"\bDRIVE\b", "DR"),
+    (r"\bLANE\b", "LN"),
+    (r"\bAPARTMENT\b", "APT"),
+    (r"\bSUITE\b", "STE"),
+    (r"#\s*", "APT "),
+]
+
+
+class IntakeError(Exception):
+    """Raised when an incoming file fails intake checks."""
+
+    def __init__(self, reason_code: str, detail: str) -> None:
+        self.reason_code = reason_code
+        self.detail = detail
+        super().__init__(f"{reason_code}: {detail}")
+
+
+def _normalise_text_py(val: str | None) -> str:
+    if val is None:
+        return ""
+    cleaned = re.sub(r"\s+", " ", val.strip().upper())
+    return cleaned
+
+
+def _normalise_address_py(val: str | None) -> str:
+    text = _normalise_text_py(val)
+    for pattern, repl in STREET_REPLACEMENTS:
+        text = re.sub(pattern, repl, text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def step_intake_and_map(
+    raw_bytes: bytes,
+    file_format: str,
+    column_map: dict[str, str],
+    mandatory_source_columns: list[str],
+) -> pl.DataFrame:
+    """Read CSV/Excel bytes as strings, validate schema, and map to canonical columns."""
+    if not raw_bytes:
+        raise IntakeError("INTAKE_EMPTY_FILE", "Uploaded file is 0 bytes")
+
+    try:
+        if file_format == "csv":
+            df = pl.read_csv(
+                io.BytesIO(raw_bytes),
+                infer_schema_length=0,
+                null_values=["", "NULL", "null"],
+            )
+        elif file_format == "xlsx":
+            df = pl.read_excel(io.BytesIO(raw_bytes))
+            df = df.with_columns([pl.col(c).cast(pl.Utf8) for c in df.columns])
+        else:
+            raise IntakeError("INTAKE_UNSUPPORTED_FORMAT", f"Unsupported format: {file_format}")
+    except IntakeError:
+        raise
+    except Exception as exc:
+        raise IntakeError("INTAKE_CORRUPT_FILE", f"Unable to parse {file_format}: {exc}") from exc
+
+    if df.height == 0:
+        raise IntakeError("INTAKE_EMPTY_FILE", "File contains header but 0 data rows")
+
+    missing_cols = [c for c in mandatory_source_columns if c not in df.columns]
+    if missing_cols:
+        raise IntakeError(
+            "INTAKE_MISSING_COLUMN",
+            f"Missing mandatory columns: {', '.join(missing_cols)}",
+        )
+
+    rename_dict = {src: dst for src, dst in column_map.items() if src in df.columns}
+    df = df.rename(rename_dict)
+    df = df.with_row_index(name="source_row_id", offset=1)
+
+    canonical_cols = [
+        "external_customer_id",
+        "first_name",
+        "middle_name",
+        "last_name",
+        "name_prefix",
+        "name_suffix",
+        "address_line_1",
+        "address_line_2",
+        "city",
+        "state",
+        "zip",
+        "dob",
+        "age",
+        "email",
+        "phone",
+        "partner_record_date",
+    ]
+    missing_exprs = [pl.lit(None).cast(pl.Utf8).alias(c) for c in canonical_cols if c not in df.columns]
+    if missing_exprs:
+        df = df.with_columns(missing_exprs)
+
+    return df.with_columns(
+        pl.lit("ACTIVE").alias("_status"),
+        pl.lit(None).cast(pl.Utf8).alias("_reason_code"),
+        pl.lit(False).alias("_changed"),
+    )
+
+
+def step_validate(df: pl.DataFrame, validation_cfg: dict[str, Any]) -> tuple[pl.DataFrame, dict[str, int]]:
+    """Validate required fields, junk tokens, ZIP, US state, DOB, and configurable age bounds."""
+    min_age = int(validation_cfg.get("min_age", 18))
+    max_age = int(validation_cfg.get("max_age", 85))
+    junk_tokens = [t.upper() for t in validation_cfg.get("junk_tokens", ["TEST", "N/A", "UNKNOWN"])]
+    today = date.today()
+
+    # Derive age from dob if age is missing
+    df = df.with_columns(
+        pl.col("dob").str.to_date("%Y-%m-%d", strict=False).alias("_dob_parsed"),
+        pl.col("age").cast(pl.Int32, strict=False).alias("_age_num"),
+    )
+    df = df.with_columns(
+        pl.when(pl.col("_age_num").is_null() & pl.col("_dob_parsed").is_not_null())
+        .then(((pl.lit(today) - pl.col("_dob_parsed")).dt.total_days() // 365).cast(pl.Int32))
+        .otherwise(pl.col("_age_num"))
+        .alias("_effective_age")
+    )
+
+    reason_expr = (
+        pl.when(
+            pl.col("first_name").is_null()
+            | (pl.col("first_name").str.strip_chars() == "")
+            | pl.col("last_name").is_null()
+            | (pl.col("last_name").str.strip_chars() == "")
+            | pl.col("address_line_1").is_null()
+            | (pl.col("address_line_1").str.strip_chars() == "")
+            | pl.col("city").is_null()
+            | (pl.col("city").str.strip_chars() == "")
+            | pl.col("state").is_null()
+            | pl.col("zip").is_null()
+        )
+        .then(pl.lit("VAL_MISSING_REQUIRED"))
+        .when(
+            pl.col("first_name").str.to_uppercase().str.strip_chars().is_in(junk_tokens)
+            | pl.col("last_name").str.to_uppercase().str.strip_chars().is_in(junk_tokens)
+            | pl.col("address_line_1").str.to_uppercase().str.strip_chars().is_in(junk_tokens)
+        )
+        .then(pl.lit("VAL_JUNK_VALUE"))
+        .when(~pl.col("zip").str.strip_chars().str.contains(r"^\d{5}(-\d{4})?$"))
+        .then(pl.lit("VAL_INVALID_ZIP"))
+        .when(~pl.col("state").str.to_uppercase().str.strip_chars().is_in(list(VALID_US_STATES)))
+        .then(pl.lit("VAL_INVALID_STATE"))
+        .when(pl.col("_dob_parsed").is_not_null() & (pl.col("_dob_parsed") >= pl.lit(today)))
+        .then(pl.lit("VAL_FUTURE_DOB"))
+        .when(
+            pl.col("_effective_age").is_not_null()
+            & ((pl.col("_effective_age") < min_age) | (pl.col("_effective_age") > max_age))
+        )
+        .then(pl.lit("VAL_AGE_OUT_OF_RANGE"))
+        .otherwise(pl.lit(None))
+    )
+
+    df = df.with_columns(reason_expr.alias("_val_reason"))
+    df = df.with_columns(
+        pl.when(pl.col("_val_reason").is_not_null())
+        .then(pl.lit("REJECTED"))
+        .otherwise(pl.col("_status"))
+        .alias("_status"),
+        pl.coalesce([pl.col("_reason_code"), pl.col("_val_reason")]).alias("_reason_code"),
+    )
+
+    rejected = df.filter(pl.col("_val_reason").is_not_null())
+    reason_counts = {
+        row["_val_reason"]: int(row["len"])
+        for row in rejected.group_by("_val_reason").len().iter_rows(named=True)
+    }
+    return df, reason_counts
+
+
+def step_standardise_and_cass(
+    df: pl.DataFrame,
+    address_ref_df: pl.DataFrame,
+    postal_cfg: dict[str, Any],
+) -> tuple[pl.DataFrame, dict[str, int], int]:
+    """Normalise names/addresses and simulate CASS/DPV + ZIP+4 lookup."""
+    reject_missing_unit = bool(postal_cfg.get("reject_missing_unit", False))
+
+    df = df.with_columns(
+        pl.col("first_name").map_elements(_normalise_text_py, return_dtype=pl.Utf8).alias("std_first_name"),
+        pl.col("last_name").map_elements(_normalise_text_py, return_dtype=pl.Utf8).alias("std_last_name"),
+        pl.col("address_line_1").map_elements(_normalise_address_py, return_dtype=pl.Utf8).alias("std_address_line_1"),
+        pl.col("address_line_2").map_elements(_normalise_address_py, return_dtype=pl.Utf8).alias("std_address_line_2"),
+        pl.col("city").map_elements(_normalise_text_py, return_dtype=pl.Utf8).alias("std_city"),
+        pl.col("state").map_elements(_normalise_text_py, return_dtype=pl.Utf8).alias("std_state"),
+        pl.col("zip").str.slice(0, 5).alias("zip5"),
+    )
+
+    # Track standardisation changes on active rows
+    df = df.with_columns(
+        (
+            (pl.col("std_address_line_1") != pl.col("address_line_1").fill_null(""))
+            | (pl.col("std_first_name") != pl.col("first_name").fill_null(""))
+        ).alias("_std_changed")
+    )
+
+    if address_ref_df.height == 0:
+        df = df.with_columns(
+            pl.lit(None).cast(pl.Utf8).alias("zip4"),
+            pl.lit("not_deliverable").alias("dpv_status"),
+        )
+    else:
+        ref = address_ref_df.select(
+            ["std_address_line_1", "std_city", "std_state", "zip5", "zip4", "is_multi_unit"]
+        ).unique(subset=["std_address_line_1", "std_city", "std_state", "zip5"])
+        df = df.join(ref, on=["std_address_line_1", "std_city", "std_state", "zip5"], how="left")
+        df = df.with_columns(
+            pl.when(pl.col("zip4").is_null())
+            .then(pl.lit("not_deliverable"))
+            .when(
+                pl.col("is_multi_unit").fill_null(False)
+                & (pl.col("std_address_line_2") == "")
+                & (~pl.col("std_address_line_1").str.contains(r"\b(APT|STE)\b"))
+            )
+            .then(pl.lit("missing_unit"))
+            .otherwise(pl.lit("confirmed"))
+            .alias("dpv_status")
+        )
+
+    cass_reason_expr = (
+        pl.when(pl.col("_status") != "ACTIVE")
+        .then(pl.lit(None))
+        .when(pl.col("dpv_status") == "not_deliverable")
+        .then(pl.lit("CASS_NOT_DELIVERABLE"))
+        .when((pl.col("dpv_status") == "missing_unit") & pl.lit(reject_missing_unit))
+        .then(pl.lit("CASS_MISSING_UNIT"))
+        .otherwise(pl.lit(None))
+    )
+
+    df = df.with_columns(cass_reason_expr.alias("_cass_reason"))
+    df = df.with_columns(
+        pl.when(pl.col("_cass_reason").is_not_null())
+        .then(pl.lit("REJECTED"))
+        .otherwise(pl.col("_status"))
+        .alias("_status"),
+        pl.coalesce([pl.col("_reason_code"), pl.col("_cass_reason")]).alias("_reason_code"),
+    )
+
+    active_changed = df.filter((pl.col("_status") == "ACTIVE") & pl.col("_std_changed")).height
+    cass_failed = df.filter(pl.col("_cass_reason").is_not_null())
+    reason_counts = {
+        row["_cass_reason"]: int(row["len"])
+        for row in cass_failed.group_by("_cass_reason").len().iter_rows(named=True)
+    }
+    return df, reason_counts, active_changed
+
+
+def step_ncoa(
+    df: pl.DataFrame,
+    movers_ref_df: pl.DataFrame,
+    postal_cfg: dict[str, Any],
+) -> tuple[pl.DataFrame, dict[str, int], int]:
+    """Simulate NCOALink: replace moved addresses with current address and keep old address for audit."""
+    move_window_months = int(postal_cfg.get("ncoa_move_window_months", 48))
+    cutoff_date = date.today() - timedelta(days=move_window_months * 30)
+
+    df = df.with_columns(pl.col("std_address_line_1").alias("old_address_line_1"))
+
+    if movers_ref_df.height == 0:
+        df = df.with_columns(pl.lit(False).alias("ncoa_updated"))
+        return df, {}, 0
+
+    movers = movers_ref_df.filter(pl.col("move_date") >= cutoff_date).unique(
+        subset=["std_first_name", "std_last_name", "old_std_address", "old_zip5"]
+    )
+
+    df = df.join(
+        movers.select(
+            [
+                "std_first_name",
+                "std_last_name",
+                pl.col("old_std_address").alias("std_address_line_1"),
+                pl.col("old_zip5").alias("zip5"),
+                "new_address_line_1",
+                "new_city",
+                "new_state",
+                "new_zip5",
+                "new_zip4",
+            ]
+        ),
+        on=["std_first_name", "std_last_name", "std_address_line_1", "zip5"],
+        how="left",
+    )
+
+    moved_mask = (pl.col("_status") == "ACTIVE") & pl.col("new_address_line_1").is_not_null()
+    df = df.with_columns(
+        moved_mask.alias("ncoa_updated"),
+        pl.when(moved_mask).then(pl.col("new_address_line_1")).otherwise(pl.col("std_address_line_1")).alias("std_address_line_1"),
+        pl.when(moved_mask).then(pl.col("new_city")).otherwise(pl.col("std_city")).alias("std_city"),
+        pl.when(moved_mask).then(pl.col("new_state")).otherwise(pl.col("std_state")).alias("std_state"),
+        pl.when(moved_mask).then(pl.col("new_zip5")).otherwise(pl.col("zip5")).alias("zip5"),
+        pl.when(moved_mask).then(pl.col("new_zip4")).otherwise(pl.col("zip4")).alias("zip4"),
+    ).drop(["new_address_line_1", "new_city", "new_state", "new_zip5", "new_zip4"])
+
+    moved_count = df.filter(pl.col("ncoa_updated")).height
+    reason_counts = {"NCOA_MOVED": moved_count} if moved_count > 0 else {}
+    return df, reason_counts, moved_count
+
+
+def step_deduplicate(
+    df: pl.DataFrame,
+    prior_campaign_keys: set[str] | None = None,
+) -> tuple[pl.DataFrame, dict[str, int]]:
+    """Deduplicate active records intra-file and cross-file using survivorship rules."""
+    prior_keys = prior_campaign_keys or set()
+    df = df.with_columns(
+        pl.concat_str(
+            [
+                pl.col("std_last_name"),
+                pl.col("std_first_name"),
+                pl.col("std_address_line_1"),
+                pl.col("zip5"),
+                pl.col("zip4").fill_null("0000"),
+            ],
+            separator="|",
+        ).alias("_match_key"),
+        pl.col("partner_record_date").fill_null("1900-01-01").alias("_sort_date"),
+    )
+
+    active = df.filter(pl.col("_status") == "ACTIVE").sort(
+        ["_match_key", "_sort_date", "source_row_id"],
+        descending=[False, True, False],
+    )
+    active = active.with_columns(
+        (
+            pl.col("_match_key").is_duplicated()
+            & (pl.col("_match_key").cum_count().over("_match_key") > 1)
+        ).alias("_intra_dup"),
+        pl.col("_match_key").is_in(list(prior_keys)).alias("_cross_dup"),
+    )
+    dup_ids = set(
+        active.filter(pl.col("_intra_dup") | pl.col("_cross_dup"))["source_row_id"].to_list()
+    )
+
+    df = df.with_columns(
+        pl.when((pl.col("_status") == "ACTIVE") & pl.col("source_row_id").is_in(list(dup_ids)))
+        .then(pl.lit("DUPLICATE"))
+        .otherwise(pl.col("_status"))
+        .alias("_status"),
+        pl.when((pl.col("_status") == "ACTIVE") & pl.col("source_row_id").is_in(list(dup_ids)))
+        .then(pl.lit("DEDUPE_DUPLICATE"))
+        .otherwise(pl.col("_reason_code"))
+        .alias("_reason_code"),
+    )
+    dup_count = len(dup_ids)
+    return df, ({"DEDUPE_DUPLICATE": dup_count} if dup_count > 0 else {})
+
+
+def step_suppress(
+    df: pl.DataFrame,
+    suppression_map: dict[str, str],
+    excluded_states: set[str],
+) -> tuple[pl.DataFrame, dict[str, int]]:
+    """Apply active suppression lists and regulatory state/product exclusions."""
+    df = df.with_columns(
+        pl.concat_str(
+            [
+                pl.col("std_first_name"),
+                pl.col("std_last_name"),
+                pl.col("std_address_line_1"),
+                pl.col("zip5"),
+            ],
+            separator="|",
+        ).alias("_supp_key")
+    )
+
+    def _lookup_supp(k: str | None) -> str | None:
+        if k is None:
+            return None
+        return suppression_map.get(k)
+
+    df = df.with_columns(
+        pl.col("_supp_key").map_elements(_lookup_supp, return_dtype=pl.Utf8).alias("_supp_list_reason")
+    )
+
+    supp_reason_expr = (
+        pl.when(pl.col("_status") != "ACTIVE")
+        .then(pl.lit(None))
+        .when(pl.col("_supp_list_reason").is_not_null())
+        .then(pl.col("_supp_list_reason"))
+        .when(pl.col("std_state").is_in(list(excluded_states)))
+        .then(pl.lit("SUPP_REGULATORY_STATE_EXCLUSION"))
+        .otherwise(pl.lit(None))
+    )
+
+    df = df.with_columns(supp_reason_expr.alias("_supp_reason"))
+    df = df.with_columns(
+        pl.when(pl.col("_supp_reason").is_not_null())
+        .then(pl.lit("SUPPRESSED"))
+        .otherwise(pl.col("_status"))
+        .alias("_status"),
+        pl.coalesce([pl.col("_reason_code"), pl.col("_supp_reason")]).alias("_reason_code"),
+    )
+
+    suppressed = df.filter(pl.col("_supp_reason").is_not_null())
+    reason_counts = {
+        row["_supp_reason"]: int(row["len"])
+        for row in suppressed.group_by("_supp_reason").len().iter_rows(named=True)
+    }
+    return df, reason_counts
+
+
+def step_score_and_select(
+    df: pl.DataFrame,
+    selection_cfg: dict[str, Any],
+    campaign_code: str,
+    partner_code: str,
+) -> tuple[pl.DataFrame, dict[str, int]]:
+    """Compute propensity score, deciles (1-10), key codes, and apply mail quantity cap."""
+    weights = selection_cfg.get("scoring_weights", {})
+    w_dpv = float(weights.get("dpv_confirmed", 40))
+    w_age = float(weights.get("age_prime", 30))
+    w_ncoa = float(weights.get("ncoa_stable", 20))
+    w_base = float(weights.get("base", 10))
+    max_qty = selection_cfg.get("max_mail_quantity")
+
+    df = df.with_columns(
+        (
+            pl.lit(w_base)
+            + pl.when(pl.col("dpv_status") == "confirmed").then(w_dpv).otherwise(0.0)
+            + pl.when((pl.col("_effective_age") >= 30) & (pl.col("_effective_age") <= 65)).then(w_age).otherwise(10.0)
+            + pl.when(~pl.col("ncoa_updated")).then(w_ncoa).otherwise(5.0)
+        ).alias("propensity_score"),
+        pl.when(pl.col("_effective_age") < 35)
+        .then(pl.lit("SEG_18_34"))
+        .when(pl.col("_effective_age") < 55)
+        .then(pl.lit("SEG_35_54"))
+        .otherwise(pl.lit("SEG_55_PLUS"))
+        .alias("_segment_code"),
+    )
+    df = df.with_columns(
+        pl.concat_str(
+            [pl.lit(campaign_code), pl.lit(partner_code), pl.col("_segment_code")],
+            separator="-",
+        ).alias("key_code"),
+        ((pl.col("propensity_score") / 10.0).ceil().clip(1, 10).cast(pl.Int32)).alias("decile"),
+    )
+
+    over_cap_count = 0
+    if max_qty is not None:
+        mailable = df.filter(pl.col("_status") == "ACTIVE").sort(
+            ["propensity_score", "source_row_id"],
+            descending=[True, False],
+        )
+        keep_ids = set(mailable.head(int(max_qty))["source_row_id"].to_list())
+        over_cap_mask = (pl.col("_status") == "ACTIVE") & (~pl.col("source_row_id").is_in(list(keep_ids)))
+        over_cap_count = df.filter(over_cap_mask).height
+        df = df.with_columns(
+            pl.when(over_cap_mask).then(pl.lit("OVER_CAP")).otherwise(pl.col("_status")).alias("_status"),
+            pl.when(over_cap_mask).then(pl.lit("SEL_OVER_CAP")).otherwise(pl.col("_reason_code")).alias("_reason_code"),
+        )
+
+    df = df.with_columns(
+        pl.when(pl.col("_status") == "ACTIVE")
+        .then(pl.lit("MAILABLE"))
+        .otherwise(pl.col("_status"))
+        .alias("final_status")
+    )
+    return df, ({"SEL_OVER_CAP": over_cap_count} if over_cap_count > 0 else {})
+
+
+def evaluate_step_tolerance(
+    step_name: str,
+    in_count: int,
+    rejected_count: int,
+    reason_counts: dict[str, int],
+    tolerances: list[Any],
+) -> tuple[str, str | None]:
+    """Evaluate configured warn_pct and stop_pct tolerances for a step."""
+    if in_count <= 0:
+        return "OK", None
+
+    worst_status = "OK"
+    details: list[str] = []
+
+    for tol in tolerances:
+        if tol.step_name != step_name:
+            continue
+        if tol.metric_name in {"rejected_pct", "duplicate_pct", "suppressed_pct"}:
+            count = rejected_count
+        elif tol.metric_name == "not_deliverable_pct":
+            count = reason_counts.get("CASS_NOT_DELIVERABLE", 0)
+        elif tol.metric_name == "missing_unit_pct":
+            count = reason_counts.get("CASS_MISSING_UNIT", 0)
+        elif tol.metric_name == "ncoa_moved_pct":
+            count = reason_counts.get("NCOA_MOVED", 0)
+        else:
+            count = rejected_count
+
+        rate = (count / in_count) * 100.0
+        if rate >= tol.stop_pct:
+            worst_status = "STOP"
+            details.append(f"{tol.metric_name}={rate:.2f}% >= stop_pct({tol.stop_pct}%)")
+        elif rate >= tol.warn_pct and worst_status != "STOP":
+            worst_status = "WARNING"
+            details.append(f"{tol.metric_name}={rate:.2f}% >= warn_pct({tol.warn_pct}%)")
+
+    return worst_status, ("; ".join(details) if details else None)
