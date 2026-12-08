@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
 import {
   Activity,
+  BarChart3,
   Building2,
   CheckSquare,
   FileSearch,
@@ -12,11 +13,13 @@ import {
   Sliders,
   UploadCloud,
 } from 'lucide-react'
+import { canAccessRoute } from '../config/rbac'
 import { useAuth } from '../context/AuthContext'
 
 const NAV_ITEMS = [
   { to: '/', label: 'Dashboard & Trends', icon: LayoutDashboard },
   { to: '/upload', label: 'Upload & Mapping', icon: UploadCloud },
+  { to: '/dbm-reports', label: 'DBM Reports & AI', icon: BarChart3 },
   { to: '/lineage', label: 'Record Lineage', icon: FileSearch },
   { to: '/approvals', label: 'Approvals Queue', icon: CheckSquare },
   { to: '/suppression', label: 'Suppression & Rules', icon: ShieldBan },
@@ -30,7 +33,8 @@ export function AppLayout({ children }: { children: ReactNode }) {
   const [collapsed, setCollapsed] = useState(false)
   const location = useLocation()
 
-  const activeItem = NAV_ITEMS.find((n) => n.to === location.pathname)
+  const visibleNavItems = NAV_ITEMS.filter((item) => canAccessRoute(user?.role, item.to))
+  const activeItem = visibleNavItems.find((n) => n.to === location.pathname)
 
   return (
     <div style={{ display: 'flex', minHeight: '100vh', backgroundColor: 'var(--color-bg)' }}>
@@ -72,7 +76,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
         </div>
 
         <nav style={{ padding: '12px 8px', display: 'flex', flexDirection: 'column', gap: 4, flex: 1 }}>
-          {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
+          {visibleNavItems.map(({ to, label, icon: Icon }) => (
             <NavLink
               key={to}
               to={to}
@@ -105,7 +109,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
             color: '#94a3b8',
           }}
         >
-          {!collapsed && <div>Env: {import.meta.env.MODE}</div>}
+          {!collapsed && <div>Role: {user?.role}</div>}
         </div>
       </aside>
 

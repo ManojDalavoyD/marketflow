@@ -361,6 +361,10 @@ resource "aws_iam_role" "ecs_task_role" {
   })
 }
 
+resource "aws_ses_email_identity" "sender" {
+  email = var.ses_sender_email
+}
+
 resource "aws_iam_role_policy" "ecs_task_s3_sqs" {
   name = "${local.name_prefix}-ecs-s3-sqs-policy"
   role = aws_iam_role.ecs_task_role.id
@@ -368,7 +372,7 @@ resource "aws_iam_role_policy" "ecs_task_s3_sqs" {
     Version = "2012-10-17"
     Statement = [{
       Effect   = "Allow"
-      Action   = ["s3:*", "sqs:*", "kms:GenerateDataKey", "kms:Decrypt"]
+      Action   = ["s3:*", "sqs:*", "kms:GenerateDataKey", "kms:Decrypt", "ses:SendEmail", "ses:SendRawEmail"]
       Resource = "*"
     }]
   })
@@ -454,7 +458,11 @@ resource "aws_ecs_task_definition" "api" {
       { name = "S3_BUCKET_RAW", value = aws_s3_bucket.buckets["raw"].id },
       { name = "S3_BUCKET_OUTPUTS", value = aws_s3_bucket.buckets["outputs"].id },
       { name = "S3_BUCKET_REFERENCE", value = aws_s3_bucket.buckets["reference"].id },
-      { name = "DATA_RETENTION_DAYS", value = tostring(var.data_retention_days) }
+      { name = "DATA_RETENTION_DAYS", value = tostring(var.data_retention_days) },
+      { name = "NOTIFICATION_BACKEND", value = "ses" },
+      { name = "SES_REGION", value = var.aws_region },
+      { name = "SMTP_FROM", value = var.ses_sender_email },
+      { name = "DBM_TEAM_EMAIL", value = var.dbm_team_email }
     ]
     secrets = [
       { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:DATABASE_URL::" },
@@ -558,7 +566,11 @@ resource "aws_ecs_task_definition" "worker" {
       { name = "S3_BUCKET_LANDING", value = aws_s3_bucket.buckets["landing"].id },
       { name = "S3_BUCKET_RAW", value = aws_s3_bucket.buckets["raw"].id },
       { name = "S3_BUCKET_OUTPUTS", value = aws_s3_bucket.buckets["outputs"].id },
-      { name = "S3_BUCKET_REFERENCE", value = aws_s3_bucket.buckets["reference"].id }
+      { name = "S3_BUCKET_REFERENCE", value = aws_s3_bucket.buckets["reference"].id },
+      { name = "NOTIFICATION_BACKEND", value = "ses" },
+      { name = "SES_REGION", value = var.aws_region },
+      { name = "SMTP_FROM", value = var.ses_sender_email },
+      { name = "DBM_TEAM_EMAIL", value = var.dbm_team_email }
     ]
     secrets = [
       { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:DATABASE_URL::" },

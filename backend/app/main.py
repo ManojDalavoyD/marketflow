@@ -6,6 +6,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes.approvals import router as approvals_router
 from app.api.routes.audit import router as audit_router
 from app.api.routes.auth import router as auth_router
+from app.api.routes.dbm import router as dbm_router
 from app.api.routes.lineage import router as lineage_router
 from app.api.routes.operations import router as operations_router
 from app.api.routes.partners import router as partners_router
@@ -47,6 +48,7 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
+app.include_router(dbm_router)
 app.include_router(audit_router)
 app.include_router(approvals_router)
 app.include_router(partners_router)

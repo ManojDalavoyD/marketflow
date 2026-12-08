@@ -57,3 +57,15 @@ variable "data_retention_days" {
   type    = number
   default = 90
 }
+
+variable "ses_sender_email" {
+  type        = string
+  default     = "marketflow@lbg.com"
+  description = "Verified Amazon SES sender address (Free Tier eligible)"
+}
+
+variable "dbm_team_email" {
+  type        = string
+  default     = "dbm-team@lbg.com"
+  description = "DBM team recipient email for filtering & AI propensity reports"
+}

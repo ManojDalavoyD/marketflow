@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { apiRequest } from '../api/client'
 import { Button, Card, StatCard, StatusBadge, useToast } from '../components/ui'
+import { useAuth, type RoleName } from '../context/AuthContext'
 
 interface AuditItem {
   id: number
@@ -28,12 +29,32 @@ interface MetricsData {
   total_records_rejected: number
 }
 
+interface AccessRequestItem {
+  id: number
+  email: string
+  full_name: string
+  requested_role: RoleName
+  requested_partner_ids: number[]
+  justification: string
+  status: 'PENDING' | 'APPROVED' | 'REJECTED'
+  assigned_role: RoleName | null
+  assigned_partner_ids: number[] | null
+  reviewed_by_email: string | null
+  created_at: string
+}
+
+const ALL_ROLES: RoleName[] = ['Admin', 'Data Operations', 'Analyst', 'Read-only']
+
 export function AdminOpsPage() {
+  const { user } = useAuth()
   const { notify } = useToast()
   const [audits, setAudits] = useState<AuditItem[]>([])
   const [refs, setRefs] = useState<RefDataset[]>([])
   const [metrics, setMetrics] = useState<MetricsData | null>(null)
   const [health, setHealth] = useState('checking...')
+  const [accessRequests, setAccessRequests] = useState<AccessRequestItem[]>([])
+  const [roleDrafts, setRoleDrafts] = useState<Record<number, RoleName>>({})
+  const [partnerDrafts, setPartnerDrafts] = useState<Record<number, string>>({})
 
   function load() {
     apiRequest<{ status: string; database: string }>('/api/v1/operations/health')
@@ -42,9 +63,54 @@ export function AdminOpsPage() {
     apiRequest<MetricsData>('/api/v1/operations/metrics').then(setMetrics).catch(() => {})
     apiRequest<RefDataset[]>('/api/v1/reference/datasets').then(setRefs).catch(() => {})
     apiRequest<AuditItem[]>('/api/v1/audit-logs?limit=25').then(setAudits).catch(() => {})
+    if (user?.role === 'Admin') {
+      apiRequest<AccessRequestItem[]>('/api/v1/auth/access-requests')
+        .then((items) => {
+          setAccessRequests(items)
+          const rDrafts: Record<number, RoleName> = {}
+          const pDrafts: Record<number, string> = {}
+          for (const item of items) {
+            rDrafts[item.id] = item.requested_role
+            pDrafts[item.id] = item.requested_partner_ids.join(', ')
+          }
+          setRoleDrafts(rDrafts)
+          setPartnerDrafts(pDrafts)
+        })
+        .catch(() => {})
+    }
   }
 
-  useEffect(load, [])
+  useEffect(load, [user?.role])
+
+  async function decideAccessRequest(item: AccessRequestItem, approve: boolean) {
+    const assignedRole = roleDrafts[item.id] || item.requested_role
+    const rawPartners = (partnerDrafts[item.id] ?? '').trim()
+    const assignedPartnerIds =
+      assignedRole === 'Admin' || assignedRole === 'Data Operations'
+        ? []
+        : rawPartners
+            .split(',')
+            .map((s) => Number(s.trim()))
+            .filter((n) => Number.isInteger(n) && n > 0)
+
+    try {
+      await apiRequest(`/api/v1/auth/access-requests/${item.id}/decide`, {
+        method: 'POST',
+        body: JSON.stringify({
+          approve,
+          assigned_role: approve ? assignedRole : null,
+          assigned_partner_ids: approve ? assignedPartnerIds : null,
+          comment: approve
+            ? `Approved as ${assignedRole}`
+            : 'Rejected by Admin',
+        }),
+      })
+      notify('success', `Access request #${item.id} ${approve ? 'approved' : 'rejected'}`)
+      load()
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Decision failed')
+    }
+  }
 
   async function triggerPoll() {
     try {
@@ -90,6 +156,105 @@ export function AdminOpsPage() {
         <StatCard label="Mailable Output" value={metrics?.total_records_mailable.toLocaleString() || '0'} accent="primary" />
         <StatCard label="Reference Datasets" value={refs.length} />
       </div>
+
+      {user?.role === 'Admin' && (
+        <Card title="User Access & Signup Requests (Admin Only)">
+          <div className="mf-table-wrap">
+            <table className="mf-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>User</th>
+                  <th>Requested</th>
+                  <th>Justification</th>
+                  <th>Assign Role &amp; Partners</th>
+                  <th>Status</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {accessRequests.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} style={{ color: 'var(--color-text-secondary)', textAlign: 'center', padding: 16 }}>
+                      No access requests submitted yet.
+                    </td>
+                  </tr>
+                ) : (
+                  accessRequests.map((req) => (
+                    <tr key={req.id}>
+                      <td>#{req.id}</td>
+                      <td>
+                        <div style={{ fontWeight: 600 }}>{req.full_name}</div>
+                        <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>{req.email}</div>
+                      </td>
+                      <td>
+                        <div>{req.requested_role}</div>
+                        <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+                          Partners: {req.requested_partner_ids.length ? req.requested_partner_ids.join(', ') : 'Global'}
+                        </div>
+                      </td>
+                      <td style={{ maxWidth: 220, fontSize: 12 }}>{req.justification}</td>
+                      <td>
+                        {req.status === 'PENDING' ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                            <select
+                              className="mf-select"
+                              value={roleDrafts[req.id] || req.requested_role}
+                              onChange={(e) =>
+                                setRoleDrafts((prev) => ({ ...prev, [req.id]: e.target.value as RoleName }))
+                              }
+                            >
+                              {ALL_ROLES.map((r) => (
+                                <option key={r} value={r}>{r}</option>
+                              ))}
+                            </select>
+                            <input
+                              className="mf-input"
+                              placeholder="Partner IDs (e.g. 1)"
+                              value={partnerDrafts[req.id] ?? ''}
+                              disabled={
+                                (roleDrafts[req.id] || req.requested_role) === 'Admin' ||
+                                (roleDrafts[req.id] || req.requested_role) === 'Data Operations'
+                              }
+                              onChange={(e) =>
+                                setPartnerDrafts((prev) => ({ ...prev, [req.id]: e.target.value }))
+                              }
+                            />
+                          </div>
+                        ) : (
+                          <div style={{ fontSize: 12 }}>
+                            {req.assigned_role || '—'}{' '}
+                            {req.assigned_partner_ids && req.assigned_partner_ids.length > 0
+                              ? `(Partners: ${req.assigned_partner_ids.join(', ')})`
+                              : ''}
+                          </div>
+                        )}
+                      </td>
+                      <td><StatusBadge status={req.status} /></td>
+                      <td>
+                        {req.status === 'PENDING' ? (
+                          <div style={{ display: 'flex', gap: 6 }}>
+                            <Button size="sm" onClick={() => decideAccessRequest(req, true)}>
+                              Approve
+                            </Button>
+                            <Button size="sm" variant="danger" onClick={() => decideAccessRequest(req, false)}>
+                              Reject
+                            </Button>
+                          </div>
+                        ) : (
+                          <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+                            {req.reviewed_by_email || 'Reviewed'}
+                          </span>
+                        )}
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
 
       <Card title="CASS & NCOA Reference Datasets">
         <div className="mf-table-wrap">

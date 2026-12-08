@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     smtp_host: str = "localhost"
     smtp_port: int = 1025
     smtp_from: str = "marketflow@local.test"
+    ses_region: str = "ap-southeast-2"
+    dbm_team_email: str = "dbm-team@lbg.com"
     teams_webhook_url: str = ""
 
     data_retention_days: int = 90

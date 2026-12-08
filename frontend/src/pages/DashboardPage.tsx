@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { apiRequest } from '../api/client'
 import { Button, Card, EmptyState, Select, StatCard, StatusBadge } from '../components/ui'
+import { isWriteRole } from '../config/rbac'
+import { useAuth } from '../context/AuthContext'
 
 export interface RunItem {
   id: number
@@ -25,6 +27,7 @@ export interface PartnerItem {
 }
 
 export function DashboardPage() {
+  const { user } = useAuth()
   const [runs, setRuns] = useState<RunItem[]>([])
   const [partners, setPartners] = useState<PartnerItem[]>([])
   const [statusFilter, setStatusFilter] = useState('ALL')
@@ -70,9 +73,11 @@ export function DashboardPage() {
             Monitor partner file intake, tolerance breaches, and mail-ready volumes
           </p>
         </div>
-        <Link to="/upload" style={{ textDecoration: 'none' }}>
-          <Button>Upload Partner File</Button>
-        </Link>
+        {isWriteRole(user?.role) && (
+          <Link to="/upload" style={{ textDecoration: 'none' }}>
+            <Button>Upload Partner File</Button>
+          </Link>
+        )}
       </div>
 
       {/* KPI Stat Cards */}
