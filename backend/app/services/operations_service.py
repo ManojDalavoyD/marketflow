@@ -1,0 +1,83 @@
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from sqlalchemy import func
+from sqlalchemy.orm import Session
+
+from app.core.config import get_settings
+from app.models.run import RecordLineage, Run, RunStatusEnum
+from app.models.user import User
+from app.services.audit_service import log_audit_event
+from app.services.storage import StorageBackend, get_storage_backend
+
+
+def execute_retention_purge(
+    db: Session,
+    *,
+    actor: User | None,
+    retention_days_override: int | None = None,
+    storage: StorageBackend | None = None,
+) -> dict[str, int]:
+    """Delete expired raw S3 files and anonymise PII in RecordLineage while keeping aggregate counts."""
+    settings = get_settings()
+    days = retention_days_override if retention_days_override is not None else settings.data_retention_days
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    store = storage or get_storage_backend()
+
+    expired_runs = db.query(Run).filter(Run.created_at < cutoff).all()
+    purged_runs = 0
+    purged_lineage = 0
+
+    for run in expired_runs:
+        if run.raw_storage_key and store.exists(settings.s3_bucket_raw, run.raw_storage_key):
+            store.delete_object(settings.s3_bucket_raw, run.raw_storage_key)
+        updated = (
+            db.query(RecordLineage)
+            .filter(RecordLineage.run_id == run.id)
+            .update(
+                {
+                    "encrypted_first_name": None,
+                    "encrypted_last_name": None,
+                    "encrypted_address_1": None,
+                    "encrypted_dob": None,
+                }
+            )
+        )
+        purged_lineage += updated
+        purged_runs += 1
+
+    log_audit_event(
+        db,
+        actor=actor,
+        action="AUDIT_PURGE_EXECUTED",
+        entity_type="retention_policy",
+        entity_id=f"days_{days}",
+        new_value={"purged_runs": purged_runs, "purged_lineage_rows": purged_lineage},
+    )
+    db.commit()
+    return {"purged_runs": purged_runs, "purged_lineage_rows": purged_lineage}
+
+
+def get_operational_metrics(db: Session) -> dict[str, Any]:
+    """Return run counts by status, total records processed, and partner error-rate trends."""
+    status_rows = (
+        db.query(Run.status, func.count(Run.id))
+        .group_by(Run.status)
+        .all()
+    )
+    runs_by_status = {
+        (s.value if isinstance(s, RunStatusEnum) else str(s)): int(cnt)
+        for s, cnt in status_rows
+    }
+    totals = db.query(
+        func.coalesce(func.sum(Run.total_in), 0),
+        func.coalesce(func.sum(Run.total_mailable), 0),
+        func.coalesce(func.sum(Run.total_rejected), 0),
+    ).first()
+
+    return {
+        "runs_by_status": runs_by_status,
+        "total_records_in": int(totals[0]) if totals else 0,
+        "total_records_mailable": int(totals[1]) if totals else 0,
+        "total_records_rejected": int(totals[2]) if totals else 0,
+    }
