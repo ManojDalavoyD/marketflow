@@ -104,6 +104,29 @@ def decide_approval_request(
 
         activate_rule_set(db, rule_set_id=int(approval.entity_id), actor=checker)
 
+    if (
+        approve
+        and approval.request_type == ApprovalTypeEnum.SUPPRESSION_UPLOAD
+        and approval.entity_type == "suppression_list"
+    ):
+        from app.models.suppression import SuppressionList, SuppressionStatusEnum
+
+        supp_list = (
+            db.query(SuppressionList)
+            .filter(SuppressionList.id == int(approval.entity_id))
+            .first()
+        )
+        if supp_list is not None:
+            supp_list.status = SuppressionStatusEnum.ACTIVE
+            log_audit_event(
+                db,
+                actor=checker,
+                action="SUPPRESSION_LIST_ACTIVATED",
+                entity_type="suppression_list",
+                entity_id=supp_list.id,
+                new_value={"list_type": supp_list.list_type.value, "version": supp_list.version},
+            )
+
     db.commit()
     db.refresh(approval)
     return approval
