@@ -95,6 +95,15 @@ def decide_approval_request(
             "checker_comment": comment,
         },
     )
+
+    if approve and approval.request_type in {
+        ApprovalTypeEnum.RULE_CHANGE,
+        ApprovalTypeEnum.TOLERANCE_CHANGE,
+    } and approval.entity_type == "rule_set":
+        from app.services.rules_service import activate_rule_set
+
+        activate_rule_set(db, rule_set_id=int(approval.entity_id), actor=checker)
+
     db.commit()
     db.refresh(approval)
     return approval
