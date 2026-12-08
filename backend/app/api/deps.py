@@ -50,3 +50,22 @@ def require_roles(*allowed_roles: RoleEnum) -> Callable[[User], User]:
         return current_user
 
     return _checker
+
+
+def get_accessible_partner_ids(user: User) -> list[int] | None:
+    """Return allowed partner IDs for user, or None if global access is permitted."""
+    if not user.partner_ids and user.role in {RoleEnum.ADMIN, RoleEnum.DATA_OPS}:
+        return None
+    return list(user.partner_ids)
+
+
+def check_partner_access(user: User, partner_id: int | None) -> None:
+    """Enforce partner-level data isolation; raise 403 if user cannot access partner_id."""
+    if partner_id is None:
+        return
+    allowed = get_accessible_partner_ids(user)
+    if allowed is not None and partner_id not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Access denied for partner {partner_id}",
+        )

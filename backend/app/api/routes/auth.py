@@ -6,6 +6,7 @@ from app.core.security import create_access_token, hash_password, verify_passwor
 from app.db.session import get_db
 from app.models.user import RoleEnum, User
 from app.schemas.auth import LoginRequest, TokenResponse, UserCreate, UserResponse
+from app.services.audit_service import log_audit_event
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 
@@ -28,6 +29,14 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse
         subject=user.email,
         extra_claims={"role": user.role.value, "user_id": user.id},
     )
+    log_audit_event(
+        db,
+        actor=user,
+        action="USER_LOGIN",
+        entity_type="user",
+        entity_id=user.id,
+    )
+    db.commit()
     return TokenResponse(access_token=token)
 
 
@@ -41,7 +50,7 @@ def read_current_user(current_user: User = Depends(get_current_user)) -> User:
 def create_user(
     payload: UserCreate,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles(RoleEnum.ADMIN)),
+    admin_user: User = Depends(require_roles(RoleEnum.ADMIN)),
 ) -> User:
     """Admin-only: create a new user with an RBAC role and partner scope."""
     existing = db.query(User).filter(User.email == payload.email).first()
@@ -58,6 +67,19 @@ def create_user(
         partner_ids=payload.partner_ids,
     )
     db.add(user)
+    db.flush()
+    log_audit_event(
+        db,
+        actor=admin_user,
+        action="USER_CREATED",
+        entity_type="user",
+        entity_id=user.id,
+        new_value={
+            "email": user.email,
+            "role": user.role.value,
+            "partner_ids": user.partner_ids,
+        },
+    )
     db.commit()
     db.refresh(user)
     return user
