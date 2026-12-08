@@ -194,7 +194,7 @@ resource "aws_s3_bucket_public_access_block" "buckets" {
 
 resource "aws_sqs_queue" "intake_events" {
   name                      = "${local.name_prefix}-s3-intake-events"
-  kms_master_key_id         = aws_kms_key.marketflow.id
+  sqs_managed_sse_enabled   = true
   message_retention_seconds = 1209600
 }
 
@@ -239,7 +239,7 @@ resource "aws_db_subnet_group" "main" {
 resource "aws_db_instance" "postgres" {
   identifier              = "${local.name_prefix}-pg"
   engine                  = "postgres"
-  engine_version          = "16.4"
+  engine_version          = "16"
   instance_class          = var.db_instance_class
   allocated_storage       = var.db_allocated_storage
   db_name                 = "marketflow"
@@ -277,6 +277,10 @@ resource "random_password" "jwt_secret" {
   special = false
 }
 
+resource "random_id" "fernet_seed" {
+  byte_length = 32
+}
+
 resource "aws_secretsmanager_secret" "app_secrets" {
   name       = "${local.name_prefix}/app-secrets"
   kms_key_id = aws_kms_key.marketflow.arn
@@ -285,8 +289,9 @@ resource "aws_secretsmanager_secret" "app_secrets" {
 resource "aws_secretsmanager_secret_version" "app_secrets" {
   secret_id = aws_secretsmanager_secret.app_secrets.id
   secret_string = jsonencode({
-    JWT_SECRET_KEY = random_password.jwt_secret.result
-    DATABASE_URL   = "postgresql+psycopg://marketflow:${random_password.db_password.result}@${aws_db_instance.postgres.endpoint}/marketflow"
+    JWT_SECRET_KEY     = random_password.jwt_secret.result
+    PII_ENCRYPTION_KEY = replace(replace(random_id.fernet_seed.b64_std, "+", "-"), "/", "_")
+    DATABASE_URL       = "postgresql+psycopg://marketflow:${random_password.db_password.result}@${aws_db_instance.postgres.endpoint}/marketflow"
   })
 }
 
@@ -309,6 +314,11 @@ resource "aws_ecs_cluster" "main" {
   name = "${local.name_prefix}-cluster"
 }
 
+resource "aws_cloudwatch_log_group" "ecs" {
+  name              = "/ecs/${local.name_prefix}"
+  retention_in_days = 14
+}
+
 resource "aws_iam_role" "ecs_task_execution" {
   name = "${local.name_prefix}-ecs-exec-role"
   assume_role_policy = jsonencode({
@@ -324,6 +334,44 @@ resource "aws_iam_role" "ecs_task_execution" {
 resource "aws_iam_role_policy_attachment" "ecs_exec_policy" {
   role       = aws_iam_role.ecs_task_execution.name
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+}
+
+resource "aws_iam_role_policy" "ecs_exec_secrets" {
+  name = "${local.name_prefix}-ecs-secrets-policy"
+  role = aws_iam_role.ecs_task_execution.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["secretsmanager:GetSecretValue", "kms:Decrypt"]
+      Resource = [aws_secretsmanager_secret.app_secrets.arn, aws_kms_key.marketflow.arn]
+    }]
+  })
+}
+
+resource "aws_iam_role" "ecs_task_role" {
+  name = "${local.name_prefix}-ecs-task-role"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ecs-tasks.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "ecs_task_s3_sqs" {
+  name = "${local.name_prefix}-ecs-s3-sqs-policy"
+  role = aws_iam_role.ecs_task_role.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["s3:*", "sqs:*", "kms:GenerateDataKey", "kms:Decrypt"]
+      Resource = "*"
+    }]
+  })
 }
 
 resource "aws_lb" "main" {
@@ -389,6 +437,7 @@ resource "aws_ecs_task_definition" "api" {
   cpu                      = "512"
   memory                   = "1024"
   execution_role_arn       = aws_iam_role.ecs_task_execution.arn
+  task_role_arn            = aws_iam_role.ecs_task_role.arn
 
   container_definitions = jsonencode([{
     name         = "api"
@@ -397,13 +446,29 @@ resource "aws_ecs_task_definition" "api" {
     portMappings = [{ containerPort = 8000, hostPort = 8000 }]
     environment = [
       { name = "APP_ENV", value = var.env },
+      { name = "S3_REGION", value = var.aws_region },
       { name = "REDIS_URL", value = "redis://${aws_elasticache_cluster.redis.cache_nodes[0].address}:6379/0" },
+      { name = "CELERY_BROKER_URL", value = "redis://${aws_elasticache_cluster.redis.cache_nodes[0].address}:6379/0" },
+      { name = "CELERY_RESULT_BACKEND", value = "redis://${aws_elasticache_cluster.redis.cache_nodes[0].address}:6379/1" },
       { name = "S3_BUCKET_LANDING", value = aws_s3_bucket.buckets["landing"].id },
       { name = "S3_BUCKET_RAW", value = aws_s3_bucket.buckets["raw"].id },
       { name = "S3_BUCKET_OUTPUTS", value = aws_s3_bucket.buckets["outputs"].id },
       { name = "S3_BUCKET_REFERENCE", value = aws_s3_bucket.buckets["reference"].id },
       { name = "DATA_RETENTION_DAYS", value = tostring(var.data_retention_days) }
     ]
+    secrets = [
+      { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:DATABASE_URL::" },
+      { name = "JWT_SECRET_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:JWT_SECRET_KEY::" },
+      { name = "PII_ENCRYPTION_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:PII_ENCRYPTION_KEY::" }
+    ]
+    logConfiguration = {
+      logDriver = "awslogs"
+      options = {
+        "awslogs-group"         = aws_cloudwatch_log_group.ecs.name
+        "awslogs-region"        = var.aws_region
+        "awslogs-stream-prefix" = "api"
+      }
+    }
   }])
 }
 
@@ -427,6 +492,50 @@ resource "aws_ecs_service" "api" {
   }
 }
 
+resource "aws_ecs_task_definition" "frontend" {
+  family                   = "${local.name_prefix}-frontend"
+  network_mode             = "awsvpc"
+  requires_compatibilities = ["FARGATE"]
+  cpu                      = "256"
+  memory                   = "512"
+  execution_role_arn       = aws_iam_role.ecs_task_execution.arn
+
+  container_definitions = jsonencode([{
+    name         = "frontend"
+    image        = "${aws_ecr_repository.frontend.repository_url}:latest"
+    essential    = true
+    portMappings = [{ containerPort = 80, hostPort = 80 }]
+    logConfiguration = {
+      logDriver = "awslogs"
+      options = {
+        "awslogs-group"         = aws_cloudwatch_log_group.ecs.name
+        "awslogs-region"        = var.aws_region
+        "awslogs-stream-prefix" = "frontend"
+      }
+    }
+  }])
+}
+
+resource "aws_ecs_service" "frontend" {
+  name            = "${local.name_prefix}-frontend"
+  cluster         = aws_ecs_cluster.main.id
+  task_definition = aws_ecs_task_definition.frontend.arn
+  desired_count   = var.frontend_desired_count
+  launch_type     = "FARGATE"
+
+  network_configuration {
+    subnets          = aws_subnet.public[*].id
+    security_groups  = [aws_security_group.ecs.id]
+    assign_public_ip = true
+  }
+
+  load_balancer {
+    target_group_arn = aws_lb_target_group.frontend.arn
+    container_name   = "frontend"
+    container_port   = 80
+  }
+}
+
 resource "aws_ecs_task_definition" "worker" {
   family                   = "${local.name_prefix}-worker"
   network_mode             = "awsvpc"
@@ -434,6 +543,7 @@ resource "aws_ecs_task_definition" "worker" {
   cpu                      = "1024"
   memory                   = "2048"
   execution_role_arn       = aws_iam_role.ecs_task_execution.arn
+  task_role_arn            = aws_iam_role.ecs_task_role.arn
 
   container_definitions = jsonencode([{
     name      = "worker"
@@ -442,12 +552,27 @@ resource "aws_ecs_task_definition" "worker" {
     command   = ["celery", "-A", "app.worker.celery_app", "worker", "--loglevel=info"]
     environment = [
       { name = "APP_ENV", value = var.env },
+      { name = "S3_REGION", value = var.aws_region },
       { name = "CELERY_BROKER_URL", value = "redis://${aws_elasticache_cluster.redis.cache_nodes[0].address}:6379/0" },
+      { name = "CELERY_RESULT_BACKEND", value = "redis://${aws_elasticache_cluster.redis.cache_nodes[0].address}:6379/1" },
       { name = "S3_BUCKET_LANDING", value = aws_s3_bucket.buckets["landing"].id },
       { name = "S3_BUCKET_RAW", value = aws_s3_bucket.buckets["raw"].id },
       { name = "S3_BUCKET_OUTPUTS", value = aws_s3_bucket.buckets["outputs"].id },
       { name = "S3_BUCKET_REFERENCE", value = aws_s3_bucket.buckets["reference"].id }
     ]
+    secrets = [
+      { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:DATABASE_URL::" },
+      { name = "JWT_SECRET_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:JWT_SECRET_KEY::" },
+      { name = "PII_ENCRYPTION_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:PII_ENCRYPTION_KEY::" }
+    ]
+    logConfiguration = {
+      logDriver = "awslogs"
+      options = {
+        "awslogs-group"         = aws_cloudwatch_log_group.ecs.name
+        "awslogs-region"        = var.aws_region
+        "awslogs-stream-prefix" = "worker"
+      }
+    }
   }])
 }
 
