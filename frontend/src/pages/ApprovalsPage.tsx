@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { apiRequest } from '../api/client'
 import { Button, Card, EmptyState, StatusBadge, useToast } from '../components/ui'
+import { isWriteRole } from '../config/rbac'
 import { useAuth } from '../context/AuthContext'
 
 interface ApprovalItem {
@@ -84,24 +85,30 @@ export function ApprovalsPage() {
                       <td><StatusBadge status={a.status} /></td>
                       <td>
                         {a.status === 'PENDING' ? (
-                          <div style={{ display: 'flex', gap: 8 }}>
-                            <Button
-                              size="sm"
-                              disabled={isSelf}
-                              title={isSelf ? 'Maker cannot approve own request' : ''}
-                              onClick={() => decide(a.id, true)}
-                            >
-                              Approve
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="danger"
-                              disabled={isSelf}
-                              onClick={() => decide(a.id, false)}
-                            >
-                              Reject
-                            </Button>
-                          </div>
+                          isWriteRole(user?.role) ? (
+                            <div style={{ display: 'flex', gap: 8 }}>
+                              <Button
+                                size="sm"
+                                disabled={isSelf}
+                                title={isSelf ? 'Maker cannot approve own request' : ''}
+                                onClick={() => decide(a.id, true)}
+                              >
+                                Approve
+                              </Button>
+                              <Button
+                                size="sm"
+                                variant="danger"
+                                disabled={isSelf}
+                                onClick={() => decide(a.id, false)}
+                              >
+                                Reject
+                              </Button>
+                            </div>
+                          ) : (
+                            <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+                              Awaiting Checker
+                            </span>
+                          )
                         ) : (
                           <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
                             By {a.checker_email}

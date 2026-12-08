@@ -1,0 +1,326 @@
+import { useEffect, useState } from 'react'
+import { apiRequest } from '../api/client'
+import { Button, Card, EmptyState, StatCard, StatusBadge, useToast } from '../components/ui'
+import { canVerifyDbmReport } from '../config/rbac'
+import { useAuth } from '../context/AuthContext'
+
+interface StageBreakdown {
+  step_name: string
+  step_order: number
+  in_count: number
+  passed_count: number
+  rejected_count: number
+  tolerance_status: string
+  tolerance_detail: string | null
+  reason_counts: Record<string, number>
+}
+
+interface AiSummary {
+  model_version?: string
+  evaluated_mailable_count?: number
+  likely_converters?: number
+  unlikely_converters?: number
+  predicted_conversion_rate_pct?: number
+  high_tier_count?: number
+  medium_tier_count?: number
+  low_tier_count?: number
+}
+
+interface DbmReportSummary {
+  id: number
+  run_id: number
+  partner_id: number
+  partner_code: string
+  campaign_code: string
+  job_status: string
+  recipient_email: string
+  total_in: number
+  total_mailable: number
+  total_rejected: number
+  stage_breakdown: StageBreakdown[]
+  ai_conversion_summary: AiSummary
+  email_dispatched: boolean
+  verification_status: 'PENDING_VERIFICATION' | 'VERIFIED' | 'FLAGGED'
+  verified_by_email: string | null
+  verification_notes: string | null
+  created_at: string
+}
+
+interface RecordPrediction {
+  source_row_id: number
+  external_customer_id: string | null
+  first_name: string | null
+  last_name: string | null
+  city: string | null
+  state: string | null
+  zip5: string | null
+  final_status: string
+  reject_reason_code: string | null
+  propensity_score: number | null
+  decile: number | null
+  conversion_probability: number
+  likely_to_convert: boolean
+  conversion_tier: string
+  ai_rationale: string
+}
+
+interface DbmReportDetail extends DbmReportSummary {
+  record_predictions: RecordPrediction[]
+}
+
+export function DbmReportsPage() {
+  const { user } = useAuth()
+  const { notify } = useToast()
+  const [reports, setReports] = useState<DbmReportSummary[]>([])
+  const [selected, setSelected] = useState<DbmReportDetail | null>(null)
+  const [notes, setNotes] = useState('')
+  const [loading, setLoading] = useState(true)
+
+  function loadReports() {
+    setLoading(true)
+    apiRequest<DbmReportSummary[]>('/api/v1/dbm/reports')
+      .then((data) => {
+        setReports(data)
+        if (data.length > 0 && !selected) {
+          openDetail(data[0].run_id)
+        }
+      })
+      .finally(() => setLoading(false))
+  }
+
+  function openDetail(runId: number) {
+    apiRequest<DbmReportDetail>(`/api/v1/dbm/reports/${runId}`)
+      .then((d) => {
+        setSelected(d)
+        setNotes(d.verification_notes || '')
+      })
+      .catch((err) => notify('error', err instanceof Error ? err.message : 'Failed to load DBM report'))
+  }
+
+  useEffect(loadReports, [])
+
+  async function verifyReport(status: 'VERIFIED' | 'FLAGGED') {
+    if (!selected) return
+    try {
+      await apiRequest(`/api/v1/dbm/reports/${selected.run_id}/verify`, {
+        method: 'POST',
+        body: JSON.stringify({ status, notes: notes || null }),
+      })
+      notify('success', `DBM Report for Run #${selected.run_id} marked ${status}`)
+      loadReports()
+      openDetail(selected.run_id)
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Verification failed')
+    }
+  }
+
+  const pendingCount = reports.filter((r) => r.verification_status === 'PENDING_VERIFICATION').length
+  const verifiedCount = reports.filter((r) => r.verification_status === 'VERIFIED').length
+  const avgConv =
+    reports.length > 0
+      ? (
+          reports.reduce((acc, r) => acc + (r.ai_conversion_summary?.predicted_conversion_rate_pct || 0), 0) /
+          reports.length
+        ).toFixed(1)
+      : '0.0'
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+      <div>
+        <h1>DBM Team Job Reports &amp; AI Conversion Engine</h1>
+        <p style={{ color: 'var(--color-text-secondary)', fontSize: 13, marginTop: 4 }}>
+          Dedicated DBM team reporting portal for stage-by-stage filtering audits, AI conversion propensity forecasts &amp; report verification
+        </p>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16 }}>
+        <StatCard label="Total DBM Reports" value={reports.length} />
+        <StatCard label="Pending Verification" value={pendingCount} accent={pendingCount > 0 ? 'warning' : 'primary'} />
+        <StatCard label="Verified Reports" value={verifiedCount} accent="success" />
+        <StatCard label="Avg AI Conversion Rate" value={`${avgConv}%`} accent="primary" />
+      </div>
+
+      <Card title="Job Reports Sent to DBM Team">
+        {loading ? (
+          <div>Loading DBM reports...</div>
+        ) : reports.length === 0 ? (
+          <EmptyState
+            title="No DBM reports yet"
+            description="Completed or threshold-paused runs automatically generate a DBM team report here."
+          />
+        ) : (
+          <div className="mf-table-wrap">
+            <table className="mf-table">
+              <thead>
+                <tr>
+                  <th>Run</th>
+                  <th>Partner / Campaign</th>
+                  <th>Job Status</th>
+                  <th>Accepted / Rejected</th>
+                  <th>AI Likely Converters</th>
+                  <th>Recipient</th>
+                  <th>Verification</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {reports.map((r) => (
+                  <tr key={r.id}>
+                    <td style={{ fontWeight: 600 }}>#{r.run_id}</td>
+                    <td>
+                      <div style={{ fontWeight: 600 }}>{r.partner_code}</div>
+                      <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>{r.campaign_code}</div>
+                    </td>
+                    <td><StatusBadge status={r.job_status} /></td>
+                    <td>
+                      <span style={{ color: 'var(--color-success)', fontWeight: 600 }}>
+                        {r.total_mailable.toLocaleString()}
+                      </span>{' '}
+                      /{' '}
+                      <span style={{ color: 'var(--color-danger)', fontWeight: 600 }}>
+                        {r.total_rejected.toLocaleString()}
+                      </span>
+                    </td>
+                    <td>
+                      {r.ai_conversion_summary?.likely_converters ?? 0} /{' '}
+                      {r.ai_conversion_summary?.evaluated_mailable_count ?? 0} (
+                      {r.ai_conversion_summary?.predicted_conversion_rate_pct ?? 0}%)
+                    </td>
+                    <td style={{ fontSize: 12 }}>
+                      {r.recipient_email}
+                      <div style={{ color: r.email_dispatched ? 'var(--color-success)' : 'var(--color-text-secondary)' }}>
+                        {r.email_dispatched ? 'Email sent' : 'Logged in portal'}
+                      </div>
+                    </td>
+                    <td><StatusBadge status={r.verification_status} /></td>
+                    <td>
+                      <Button size="sm" variant="secondary" onClick={() => openDetail(r.run_id)}>
+                        Inspect
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      {selected && (
+        <>
+          <Card
+            title={`Run #${selected.run_id} — Stage-by-Stage Filtering & Rejection Reasons`}
+            action={<StatusBadge status={selected.verification_status} />}
+          >
+            <div className="mf-table-wrap">
+              <table className="mf-table">
+                <thead>
+                  <tr>
+                    <th>Stage</th>
+                    <th>In</th>
+                    <th>Passed</th>
+                    <th>Rejected</th>
+                    <th>Tolerance</th>
+                    <th>Rejection Reason Codes</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selected.stage_breakdown.map((st) => {
+                    const reasons = Object.entries(st.reason_counts || {})
+                    return (
+                      <tr key={st.step_order}>
+                        <td style={{ fontWeight: 600 }}>{st.step_name}</td>
+                        <td>{st.in_count.toLocaleString()}</td>
+                        <td>{st.passed_count.toLocaleString()}</td>
+                        <td>{st.rejected_count.toLocaleString()}</td>
+                        <td><StatusBadge status={st.tolerance_status} /></td>
+                        <td style={{ fontSize: 12 }}>
+                          {reasons.length > 0
+                            ? reasons.map(([k, v]) => `${k}: ${v}`).join(' | ')
+                            : 'None'}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {canVerifyDbmReport(user?.role) && (
+              <div
+                style={{
+                  marginTop: 16,
+                  paddingTop: 16,
+                  borderTop: '1px solid var(--color-border)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <input
+                  className="mf-input"
+                  style={{ flex: 1, minWidth: 240 }}
+                  placeholder="Verification notes (optional)..."
+                  value={notes}
+                  onChange={(e) => setNotes(e.target.value)}
+                />
+                <Button onClick={() => verifyReport('VERIFIED')}>Verify Report</Button>
+                <Button variant="danger" onClick={() => verifyReport('FLAGGED')}>Flag Discrepancy</Button>
+              </div>
+            )}
+          </Card>
+
+          <Card title={`AI Conversion Propensity Engine — Record Forecast (Run #${selected.run_id})`}>
+            <div className="mf-table-wrap">
+              <table className="mf-table">
+                <thead>
+                  <tr>
+                    <th>Row</th>
+                    <th>Customer</th>
+                    <th>Location</th>
+                    <th>Filter Status</th>
+                    <th>Likely to Convert</th>
+                    <th>Prob %</th>
+                    <th>Tier</th>
+                    <th>AI Rationale</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selected.record_predictions.map((rec) => (
+                    <tr key={rec.source_row_id}>
+                      <td>#{rec.source_row_id}</td>
+                      <td>{`${rec.first_name || ''} ${rec.last_name || ''}`.trim() || rec.external_customer_id || '—'}</td>
+                      <td style={{ fontSize: 12 }}>
+                        {[rec.city, rec.state, rec.zip5].filter(Boolean).join(', ') || '—'}
+                      </td>
+                      <td>
+                        <StatusBadge status={rec.final_status} />
+                        {rec.reject_reason_code && (
+                          <div style={{ fontSize: 11, color: 'var(--color-danger)' }}>{rec.reject_reason_code}</div>
+                        )}
+                      </td>
+                      <td>
+                        <span
+                          style={{
+                            fontWeight: 700,
+                            color: rec.likely_to_convert ? 'var(--color-success)' : 'var(--color-text-secondary)',
+                          }}
+                        >
+                          {rec.likely_to_convert ? 'YES (Likely)' : 'NO (Unlikely)'}
+                        </span>
+                      </td>
+                      <td>{(rec.conversion_probability * 100).toFixed(1)}%</td>
+                      <td><StatusBadge status={rec.conversion_tier} /></td>
+                      <td style={{ fontSize: 12, maxWidth: 280 }}>{rec.ai_rationale}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </>
+      )}
+    </div>
+  )
+}

@@ -122,3 +122,136 @@ def test_rbac_non_admin_blocked_with_403(
 
     res = client.get("/api/v1/auth/users", headers={"Authorization": f"Bearer {token}"})
     assert res.status_code == 403
+
+
+def test_access_request_workflow_prevents_self_escalation(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    _seed_user(db_session, "admin@lbg.com", RoleEnum.ADMIN)
+    _seed_user(db_session, "ops@lbg.com", RoleEnum.DATA_OPS)
+
+    # 1. Public signup submits a PENDING request (user cannot log in yet)
+    req_res = client.post(
+        "/api/v1/auth/access-requests",
+        json={
+            "email": "new.analyst@lbg.com",
+            "full_name": "New Analyst",
+            "password": "NewUserPass123!",
+            "requested_role": "Admin",
+            "requested_partner_ids": [],
+            "justification": "Need access to review BANK_A runs.",
+        },
+    )
+    assert req_res.status_code == 201
+    req_body = req_res.json()
+    assert req_body["status"] == "PENDING"
+    assert req_body["requested_role"] == "Admin"
+    assert "hashed_password" not in req_body
+
+    # Duplicate pending request is rejected with 409
+    dup_res = client.post(
+        "/api/v1/auth/access-requests",
+        json={
+            "email": "new.analyst@lbg.com",
+            "full_name": "New Analyst",
+            "password": "NewUserPass123!",
+            "requested_role": "Read-only",
+            "requested_partner_ids": [1],
+            "justification": "Duplicate attempt.",
+        },
+    )
+    assert dup_res.status_code == 409
+
+    # Pending user cannot log in yet
+    login_before = client.post(
+        "/api/v1/auth/login",
+        json={"email": "new.analyst@lbg.com", "password": "NewUserPass123!"},
+    )
+    assert login_before.status_code == 401
+
+    # 2. Non-Admin (even Data Operations) cannot list or approve access requests
+    ops_token = _login(client, "ops@lbg.com")
+    assert (
+        client.get(
+            "/api/v1/auth/access-requests",
+            headers={"Authorization": f"Bearer {ops_token}"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            f"/api/v1/auth/access-requests/{req_body['id']}/decide",
+            headers={"Authorization": f"Bearer {ops_token}"},
+            json={"approve": True},
+        ).status_code
+        == 403
+    )
+
+    # 3. Admin approves and downgrades requested Admin -> Analyst scoped to partner [1]
+    admin_token = _login(client, "admin@lbg.com")
+    list_res = client.get(
+        "/api/v1/auth/access-requests",
+        headers={"Authorization": f"Bearer {admin_token}"},
+    )
+    assert list_res.status_code == 200
+    assert len(list_res.json()) == 1
+
+    decide_res = client.post(
+        f"/api/v1/auth/access-requests/{req_body['id']}/decide",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={
+            "approve": True,
+            "assigned_role": "Analyst",
+            "assigned_partner_ids": [1],
+            "comment": "Approved with least-privilege Analyst role",
+        },
+    )
+    assert decide_res.status_code == 200
+    decided = decide_res.json()
+    assert decided["status"] == "APPROVED"
+    assert decided["assigned_role"] == "Analyst"
+    assert decided["assigned_partner_ids"] == [1]
+
+    # 4. Approved user can now log in and has the Admin-assigned role & partner scope
+    new_token = _login(client, "new.analyst@lbg.com", password="NewUserPass123!")
+    me_res = client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {new_token}"})
+    assert me_res.status_code == 200
+    assert me_res.json()["role"] == "Analyst"
+    assert me_res.json()["partner_ids"] == [1]
+
+
+def test_access_request_rejection_blocks_login(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    _seed_user(db_session, "admin@lbg.com", RoleEnum.ADMIN)
+    admin_token = _login(client, "admin@lbg.com")
+
+    req_res = client.post(
+        "/api/v1/auth/access-requests",
+        json={
+            "email": "rejected.user@lbg.com",
+            "full_name": "Rejected User",
+            "password": "RejectPass123!",
+            "requested_role": "Read-only",
+            "requested_partner_ids": [1],
+            "justification": "Testing rejection flow.",
+        },
+    )
+    assert req_res.status_code == 201
+    req_id = req_res.json()["id"]
+
+    reject_res = client.post(
+        f"/api/v1/auth/access-requests/{req_id}/decide",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={"approve": False, "comment": "Not authorized"},
+    )
+    assert reject_res.status_code == 200
+    assert reject_res.json()["status"] == "REJECTED"
+
+    login_res = client.post(
+        "/api/v1/auth/login",
+        json={"email": "rejected.user@lbg.com", "password": "RejectPass123!"},
+    )
+    assert login_res.status_code == 401

@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.pii import encrypt_pii, format_pii_record
 from app.models.approval import ApprovalTypeEnum
+from app.models.dbm import DbmJobReport, DbmVerificationStatusEnum
 from app.models.partner import Partner, PartnerLayout
 from app.models.reference import (
     AddressReference,
@@ -42,9 +43,10 @@ from app.pipeline.engine import (
     step_suppress,
     step_validate,
 )
+from app.services.ai_propensity_service import predict_record_conversion, summarize_run_ai_propensity
 from app.services.approval_service import create_approval_request
 from app.services.audit_service import log_audit_event
-from app.services.notification_service import notify_run_event
+from app.services.notification_service import notify_dbm_and_partner
 from app.services.rules_service import DEFAULT_RULE_CONFIG, resolve_effective_rule_set
 from app.services.storage import StorageBackend, compute_sha256, get_storage_backend
 
@@ -529,14 +531,103 @@ def execute_pipeline_for_run(
     )
     db.commit()
     db.refresh(run)
-    notify_run_event(
-        to_email=partner.contact_email,
-        run_id=run.id,
-        partner_code=partner.code,
-        status=run.status.value,
-        detail=f"In={run.total_in}, Mailable={run.total_mailable}, Rejected={run.total_rejected}",
-    )
+    _upsert_dbm_report_and_notify(db, run=run, partner=partner)
     return run
+
+
+def _upsert_dbm_report_and_notify(
+    db: Session,
+    *,
+    run: Run,
+    partner: Partner | None,
+    stop_reason: str | None = None,
+) -> DbmJobReport:
+    settings = get_settings()
+    metrics = (
+        db.query(RunStepMetric)
+        .filter(RunStepMetric.run_id == run.id)
+        .order_by(RunStepMetric.step_order)
+        .all()
+    )
+    stage_breakdown = [
+        {
+            "step_name": m.step_name,
+            "step_order": m.step_order,
+            "in_count": m.in_count,
+            "passed_count": m.passed_count,
+            "rejected_count": m.rejected_count,
+            "tolerance_status": m.tolerance_status.value,
+            "tolerance_detail": m.tolerance_detail,
+            "reason_counts": m.reason_counts or {},
+        }
+        for m in metrics
+    ]
+
+    lineage_rows = (
+        db.query(RecordLineage)
+        .filter(RecordLineage.run_id == run.id)
+        .limit(5000)
+        .all()
+    )
+    preds = [
+        predict_record_conversion(
+            dpv_status=r.dpv_status,
+            ncoa_updated=r.ncoa_updated,
+            propensity_score=r.propensity_score,
+            decile=r.decile,
+            key_code=r.key_code,
+            final_status=r.final_status,
+        )
+        for r in lineage_rows
+    ]
+    ai_summary = summarize_run_ai_propensity(preds)
+
+    partner_code = partner.code if partner else str(run.partner_id)
+    partner_email = partner.contact_email if partner else None
+    dispatched = notify_dbm_and_partner(
+        partner_email=partner_email,
+        dbm_email=settings.dbm_team_email,
+        run_id=run.id,
+        partner_code=partner_code,
+        campaign_code=run.campaign_code,
+        status=run.status.value,
+        total_in=run.total_in,
+        total_mailable=run.total_mailable,
+        total_rejected=run.total_rejected,
+        stage_breakdown=stage_breakdown,
+        ai_summary=ai_summary,
+        stop_reason=stop_reason,
+    )
+
+    report = db.query(DbmJobReport).filter(DbmJobReport.run_id == run.id).first()
+    if report is None:
+        report = DbmJobReport(
+            run_id=run.id,
+            partner_id=run.partner_id,
+            partner_code=partner_code,
+            campaign_code=run.campaign_code,
+            job_status=run.status.value,
+            recipient_email=settings.dbm_team_email,
+            total_in=run.total_in,
+            total_mailable=run.total_mailable,
+            total_rejected=run.total_rejected,
+            stage_breakdown=stage_breakdown,
+            ai_conversion_summary=ai_summary,
+            email_dispatched=dispatched,
+            verification_status=DbmVerificationStatusEnum.PENDING_VERIFICATION,
+        )
+        db.add(report)
+    else:
+        report.job_status = run.status.value
+        report.total_in = run.total_in
+        report.total_mailable = run.total_mailable
+        report.total_rejected = run.total_rejected
+        report.stage_breakdown = stage_breakdown
+        report.ai_conversion_summary = ai_summary
+        report.email_dispatched = dispatched
+    db.commit()
+    db.refresh(report)
+    return report
 
 
 def _pause_for_review(db: Session, run: Run, step_name: str, actor: User | None) -> Run:
@@ -553,12 +644,12 @@ def _pause_for_review(db: Session, run: Run, step_name: str, actor: User | None)
     )
     db.commit()
     db.refresh(run)
-    notify_run_event(
-        to_email=None,
-        run_id=run.id,
-        partner_code=str(run.partner_id),
-        status=run.status.value,
-        detail=f"Paused at step '{step_name}' due to stop_pct tolerance breach.",
+    partner = db.query(Partner).filter(Partner.id == run.partner_id).first()
+    _upsert_dbm_report_and_notify(
+        db,
+        run=run,
+        partner=partner,
+        stop_reason=f"Paused at step '{step_name}' due to stop_pct tolerance breach.",
     )
     return run
 
