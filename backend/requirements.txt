@@ -19,7 +19,7 @@ pyarrow==18.1.0
 
 # Async Jobs & Scheduling
 celery==5.4.0
-redis==5.2.1
+redis==6.1.0
 
 # Storage & Cloud
 boto3==1.35.90

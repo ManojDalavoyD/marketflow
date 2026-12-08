@@ -23,8 +23,8 @@ class S3StorageBackend:
     def __init__(self) -> None:
         settings = get_settings()
         client_kwargs: dict[str, str] = {"region_name": settings.s3_region}
-        if settings.s3_endpoint_url:
-            client_kwargs["endpoint_url"] = settings.s3_endpoint_url
+        if settings.s3_endpoint_url and settings.s3_endpoint_url.strip():
+            client_kwargs["endpoint_url"] = settings.s3_endpoint_url.strip()
             client_kwargs["aws_access_key_id"] = settings.s3_access_key
             client_kwargs["aws_secret_access_key"] = settings.s3_secret_key
         self._client = boto3.client("s3", **client_kwargs)
