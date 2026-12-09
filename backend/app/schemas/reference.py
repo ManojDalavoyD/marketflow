@@ -64,6 +64,7 @@ class SuppressionListResponse(BaseModel):
     version: int
     name: str
     product_code: str | None = None
+    source_system: str = "MANUAL_CSV"
     status: SuppressionStatusEnum
     record_count: int
     created_at: datetime

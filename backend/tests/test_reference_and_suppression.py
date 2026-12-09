@@ -264,3 +264,57 @@ def test_bulk_suppression_csv_upload_endpoint(
     assert body["record_count"] == 2
     assert body["product_code"] == "TERM_LIFE"
     assert body["status"] == "PENDING_APPROVAL"
+
+
+def test_sync_suppression_from_acxiom_and_crm_rds(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    from app.models.suppression import (
+        AcxiomSuppressionFeed,
+        CrmCustomerFeed,
+        SuppressionListTypeEnum,
+    )
+
+    _seed_user(db_session, "syncops@lbg.com", RoleEnum.DATA_OPS)
+    db_session.add(
+        AcxiomSuppressionFeed(
+            list_type=SuppressionListTypeEnum.DECEASED,
+            std_first_name="ARTHUR",
+            std_last_name="PENDLETON",
+            std_address_line_1="1600 PENNSYLVANIA AVE NW",
+            zip5="20500",
+            reason_detail="Acxiom DMF",
+        )
+    )
+    db_session.add(
+        CrmCustomerFeed(
+            list_type=SuppressionListTypeEnum.EXISTING_CUSTOMER,
+            product_code="TERM_LIFE",
+            std_first_name="ELENA",
+            std_last_name="REYES",
+            std_address_line_1="4200 SUNSET BLVD STE 300",
+            zip5="90028",
+            reason_detail="LBG CRM Policy",
+        )
+    )
+    db_session.commit()
+
+    token = _login(client, "syncops@lbg.com")
+    acxiom_res = client.post(
+        "/api/v1/suppression/sync-source",
+        headers={"Authorization": f"Bearer {token}"},
+        data={"list_type": "DECEASED", "name": "Acxiom Deceased Sync"},
+    )
+    assert acxiom_res.status_code == 201
+    assert acxiom_res.json()["source_system"] == "ACXIOM_VENDOR"
+    assert acxiom_res.json()["record_count"] == 1
+
+    crm_res = client.post(
+        "/api/v1/suppression/sync-source",
+        headers={"Authorization": f"Bearer {token}"},
+        data={"list_type": "EXISTING_CUSTOMER", "name": "CRM Term Life", "product_code": "TERM_LIFE"},
+    )
+    assert crm_res.status_code == 201
+    assert crm_res.json()["source_system"] == "LBG_CRM"
+    assert crm_res.json()["product_code"] == "TERM_LIFE"

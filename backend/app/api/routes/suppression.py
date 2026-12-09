@@ -9,6 +9,8 @@ from app.api.deps import require_roles
 from app.db.session import get_db
 from app.models.approval import ApprovalTypeEnum
 from app.models.suppression import (
+    AcxiomSuppressionFeed,
+    CrmCustomerFeed,
     StateProductExclusion,
     SuppressionEntry,
     SuppressionList,
@@ -41,6 +43,7 @@ def _create_suppression_list_with_entries(
     product_code: str | None,
     entries: list[SuppressionEntryItem],
     current_user: User,
+    source_system: str = "MANUAL_CSV",
 ) -> SuppressionList:
     """Persist a new suppression list + entries and open a maker-checker approval request."""
     max_ver = (
@@ -55,6 +58,7 @@ def _create_suppression_list_with_entries(
         version=max_ver + 1,
         name=name,
         product_code=norm_product,
+        source_system=source_system,
         status=SuppressionStatusEnum.PENDING_APPROVAL,
         record_count=len(entries),
         uploaded_by_user_id=current_user.id,
@@ -195,6 +199,60 @@ async def upload_suppression_csv(
         product_code=product_code,
         entries=entries,
         current_user=current_user,
+    )
+
+
+@router.post("/sync-source", response_model=SuppressionListResponse, status_code=status.HTTP_201_CREATED)
+def sync_suppression_from_rds_source(
+    list_type: SuppressionListTypeEnum = Form(...),
+    name: str = Form(...),
+    product_code: str | None = Form(default=None),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST)
+    ),
+) -> SuppressionList:
+    """Pull suppression records from Acxiom Vendor RDS (DNM/Deceased) or LBG CRM RDS (Existing/Prior)."""
+    if list_type in {SuppressionListTypeEnum.DO_NOT_MAIL, SuppressionListTypeEnum.DECEASED}:
+        rows = (
+            db.query(AcxiomSuppressionFeed)
+            .filter(AcxiomSuppressionFeed.list_type == list_type)
+            .all()
+        )
+        source_system = "ACXIOM_VENDOR"
+        effective_product = None
+    else:
+        q = db.query(CrmCustomerFeed).filter(CrmCustomerFeed.list_type == list_type)
+        effective_product = product_code.upper().strip() if product_code and product_code.strip() else None
+        if effective_product:
+            q = q.filter(CrmCustomerFeed.product_code == effective_product)
+        rows = q.all()
+        source_system = "LBG_CRM"
+
+    if not rows:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No records found in {source_system} RDS feed for {list_type.value}",
+        )
+
+    entries = [
+        SuppressionEntryItem(
+            std_first_name=r.std_first_name,
+            std_last_name=r.std_last_name,
+            std_address_line_1=r.std_address_line_1,
+            zip5=r.zip5,
+            reason_detail=r.reason_detail,
+        )
+        for r in rows
+    ]
+    return _create_suppression_list_with_entries(
+        db,
+        list_type=list_type,
+        name=name,
+        product_code=effective_product,
+        entries=entries,
+        current_user=current_user,
+        source_system=source_system,
     )
 
 

@@ -8,6 +8,7 @@ interface SuppressionListItem {
   version: number
   name: string
   product_code: string | null
+  source_system: string
   status: string
   record_count: number
 }
@@ -29,7 +30,8 @@ export function SuppressionPage() {
   const [reason, setReason] = useState('Product not filed in state')
 
   const [listType, setListType] = useState('DO_NOT_MAIL')
-  const [listName, setListName] = useState('Weekly DNM List')
+  const [sourceMode, setSourceMode] = useState<'database' | 'csv'>('database')
+  const [listName, setListName] = useState('Acxiom / CRM Sync List')
   const [listProductCode, setListProductCode] = useState('')
   const [suppFile, setSuppFile] = useState<File | null>(null)
   const [sampleEntry, setSampleEntry] = useState('JANE,DOE,99 ELM ST,60601')
@@ -66,7 +68,18 @@ export function SuppressionPage() {
     try {
       const effectiveProduct =
         requiresProductScope && listProductCode.trim() ? listProductCode.trim().toUpperCase() : null
-      if (suppFile) {
+      if (sourceMode === 'database') {
+        const fd = new FormData()
+        fd.append('list_type', listType)
+        fd.append('name', listName)
+        if (effectiveProduct) {
+          fd.append('product_code', effectiveProduct)
+        }
+        await apiRequest('/api/v1/suppression/sync-source', {
+          method: 'POST',
+          body: fd,
+        })
+      } else if (suppFile) {
         const fd = new FormData()
         fd.append('list_type', listType)
         fd.append('name', listName)
@@ -123,6 +136,12 @@ export function SuppressionPage() {
               <option value="EXISTING_CUSTOMER">EXISTING_CUSTOMER</option>
               <option value="PRIOR_RESPONDER">PRIOR_RESPONDER</option>
             </Select>
+            <Select label="Data Source" value={sourceMode} onChange={(e) => setSourceMode(e.target.value as 'database' | 'csv')}>
+              <option value="database">
+                {requiresProductScope ? 'Use LBG CRM Database (RDS)' : 'Use Acxiom Vendor Database (RDS)'}
+              </option>
+              <option value="csv">Upload CSV File</option>
+            </Select>
             <Input label="List Name" value={listName} onChange={(e) => setListName(e.target.value)} required />
             {requiresProductScope && (
               <Input
@@ -132,15 +151,21 @@ export function SuppressionPage() {
                 onChange={(e) => setListProductCode(e.target.value)}
               />
             )}
-            <FileDropzone file={suppFile} onFileSelect={setSuppFile} />
-            {!suppFile && (
-              <Input
-                label="Or Quick Entry (FIRST,LAST,ADDRESS,ZIP5)"
-                value={sampleEntry}
-                onChange={(e) => setSampleEntry(e.target.value)}
-              />
+            {sourceMode === 'csv' && (
+              <>
+                <FileDropzone file={suppFile} onFileSelect={setSuppFile} />
+                {!suppFile && (
+                  <Input
+                    label="Or Quick Entry (FIRST,LAST,ADDRESS,ZIP5)"
+                    value={sampleEntry}
+                    onChange={(e) => setSampleEntry(e.target.value)}
+                  />
+                )}
+              </>
             )}
-            <Button type="submit">Submit List for Approval</Button>
+            <Button type="submit">
+              {sourceMode === 'database' ? 'Sync from RDS & Submit for Approval' : 'Submit List for Approval'}
+            </Button>
           </form>
         </Card>
 
@@ -161,12 +186,13 @@ export function SuppressionPage() {
           <div className="mf-table-wrap">
             <table className="mf-table">
               <thead>
-                <tr><th>ID</th><th>Type</th><th>Name</th><th>Product Scope</th><th>Version</th><th>Records</th><th>Status</th></tr>
+                <tr><th>ID</th><th>Type</th><th>Name</th><th>Source</th><th>Product Scope</th><th>Version</th><th>Records</th><th>Status</th></tr>
               </thead>
               <tbody>
                 {lists.map((l) => (
                   <tr key={l.id}>
                     <td>#{l.id}</td><td style={{ fontWeight: 600 }}>{l.list_type}</td><td>{l.name}</td>
+                    <td style={{ fontSize: 12 }}>{l.source_system}</td>
                     <td>{l.product_code || 'All Products'}</td>
                     <td>v{l.version}</td><td>{l.record_count}</td><td><StatusBadge status={l.status} /></td>
                   </tr>
