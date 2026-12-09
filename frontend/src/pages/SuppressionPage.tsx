@@ -7,6 +7,7 @@ interface SuppressionListItem {
   list_type: string
   version: number
   name: string
+  product_code: string | null
   status: string
   record_count: number
 }
@@ -29,6 +30,7 @@ export function SuppressionPage() {
 
   const [listType, setListType] = useState('DO_NOT_MAIL')
   const [listName, setListName] = useState('Weekly DNM List')
+  const [listProductCode, setListProductCode] = useState('')
   const [sampleEntry, setSampleEntry] = useState('JANE,DOE,99 ELM ST,60601')
 
   function load() {
@@ -65,6 +67,7 @@ export function SuppressionPage() {
         body: JSON.stringify({
           list_type: listType,
           name: listName,
+          product_code: listProductCode.trim() ? listProductCode.trim().toUpperCase() : null,
           entries: [{ std_first_name: fn, std_last_name: ln, std_address_line_1: addr, zip5 }],
         }),
       })
@@ -95,6 +98,12 @@ export function SuppressionPage() {
             </Select>
             <Input label="List Name" value={listName} onChange={(e) => setListName(e.target.value)} required />
             <Input
+              label="Product Scope (optional, blank = All Products)"
+              placeholder="e.g. TERM_LIFE"
+              value={listProductCode}
+              onChange={(e) => setListProductCode(e.target.value)}
+            />
+            <Input
               label="Entry (FIRST,LAST,ADDRESS,ZIP5)"
               value={sampleEntry}
               onChange={(e) => setSampleEntry(e.target.value)}
@@ -121,12 +130,13 @@ export function SuppressionPage() {
           <div className="mf-table-wrap">
             <table className="mf-table">
               <thead>
-                <tr><th>ID</th><th>Type</th><th>Name</th><th>Version</th><th>Records</th><th>Status</th></tr>
+                <tr><th>ID</th><th>Type</th><th>Name</th><th>Product Scope</th><th>Version</th><th>Records</th><th>Status</th></tr>
               </thead>
               <tbody>
                 {lists.map((l) => (
                   <tr key={l.id}>
                     <td>#{l.id}</td><td style={{ fontWeight: 600 }}>{l.list_type}</td><td>{l.name}</td>
+                    <td>{l.product_code || 'All Products'}</td>
                     <td>v{l.version}</td><td>{l.record_count}</td><td><StatusBadge status={l.status} /></td>
                   </tr>
                 ))}

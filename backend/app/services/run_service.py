@@ -145,12 +145,17 @@ def _load_active_movers_ref_df(db: Session) -> pl.DataFrame:
     )
 
 
-def _load_active_suppression_map(db: Session) -> dict[str, str]:
-    active_lists = (
-        db.query(SuppressionList)
-        .filter(SuppressionList.status == SuppressionStatusEnum.ACTIVE)
-        .all()
-    )
+def _load_active_suppression_map(db: Session, product_code: str | None = None) -> dict[str, str]:
+    target_product = product_code.upper().strip() if product_code else None
+    query = db.query(SuppressionList).filter(SuppressionList.status == SuppressionStatusEnum.ACTIVE)
+    if target_product:
+        query = query.filter(
+            (SuppressionList.product_code.is_(None))
+            | (SuppressionList.product_code == target_product)
+        )
+    else:
+        query = query.filter(SuppressionList.product_code.is_(None))
+    active_lists = query.all()
     supp_map: dict[str, str] = {}
     for sl in active_lists:
         entries = db.query(SuppressionEntry).filter(SuppressionEntry.list_id == sl.id).all()
@@ -481,7 +486,7 @@ def execute_pipeline_for_run(
 
     # Step 6: Suppression & State/Product Exclusions
     in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-    supp_map = _load_active_suppression_map(db)
+    supp_map = _load_active_suppression_map(db, product_code=run.product_code)
     excl_states = _load_excluded_states(db, run.product_code)
     df, supp_reasons = step_suppress(df, supp_map, excl_states)
     rej_cnt = sum(supp_reasons.values())

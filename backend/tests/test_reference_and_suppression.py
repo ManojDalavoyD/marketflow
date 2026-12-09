@@ -173,3 +173,62 @@ def test_suppression_list_maker_checker_and_state_exclusions(
     )
     assert excl_res.status_code == 201
     assert excl_res.json()["excluded_state"] == "NY"
+
+
+def test_product_scoped_suppression_allows_cross_sell(db_session: Session) -> None:
+    from app.models.suppression import (
+        SuppressionListTypeEnum,
+        SuppressionStatusEnum,
+    )
+    from app.services.run_service import _load_active_suppression_map
+
+    maker = _seed_user(db_session, "maker2@lbg.com", RoleEnum.DATA_OPS)
+    global_dnm = SuppressionList(
+        list_type=SuppressionListTypeEnum.DO_NOT_MAIL,
+        version=1,
+        name="Global DNM",
+        product_code=None,
+        status=SuppressionStatusEnum.ACTIVE,
+        record_count=1,
+        uploaded_by_user_id=maker.id,
+    )
+    term_existing = SuppressionList(
+        list_type=SuppressionListTypeEnum.EXISTING_CUSTOMER,
+        version=1,
+        name="Term Life Holders",
+        product_code="TERM_LIFE",
+        status=SuppressionStatusEnum.ACTIVE,
+        record_count=1,
+        uploaded_by_user_id=maker.id,
+    )
+    db_session.add_all([global_dnm, term_existing])
+    db_session.flush()
+    db_session.add_all(
+        [
+            SuppressionEntry(
+                list_id=global_dnm.id,
+                match_key="JANE|DOE|99 ELM ST|60601",
+                std_first_name="JANE",
+                std_last_name="DOE",
+                std_address_line_1="99 ELM ST",
+                zip5="60601",
+            ),
+            SuppressionEntry(
+                list_id=term_existing.id,
+                match_key="ELENA|REYES|4200 SUNSET BLVD STE 300|90028",
+                std_first_name="ELENA",
+                std_last_name="REYES",
+                std_address_line_1="4200 SUNSET BLVD STE 300",
+                zip5="90028",
+            ),
+        ]
+    )
+    db_session.commit()
+
+    term_map = _load_active_suppression_map(db_session, product_code="TERM_LIFE")
+    assert "JANE|DOE|99 ELM ST|60601" in term_map
+    assert term_map["ELENA|REYES|4200 SUNSET BLVD STE 300|90028"] == "SUPP_EXISTING_CUSTOMER"
+
+    whole_life_map = _load_active_suppression_map(db_session, product_code="WHOLE_LIFE")
+    assert "JANE|DOE|99 ELM ST|60601" in whole_life_map
+    assert "ELENA|REYES|4200 SUNSET BLVD STE 300|90028" not in whole_life_map

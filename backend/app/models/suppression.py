@@ -33,6 +33,7 @@ class SuppressionList(Base):
     )
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
+    product_code: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     status: Mapped[SuppressionStatusEnum] = mapped_column(
         Enum(SuppressionStatusEnum, name="suppression_status_enum"),
         nullable=False,
