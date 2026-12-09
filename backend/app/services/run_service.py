@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import get_settings
 from app.core.pii import encrypt_pii, format_pii_record
+from app.db.session import open_acxiom_session
 from app.models.approval import ApprovalTypeEnum
 from app.models.dbm import DbmJobReport, DbmVerificationStatusEnum
 from app.models.partner import Partner, PartnerLayout
@@ -54,97 +55,97 @@ from app.services.storage import StorageBackend, compute_sha256, get_storage_bac
 
 
 def _load_active_address_ref_df(db: Session) -> pl.DataFrame:
-    ds = (
-        db.query(ReferenceDataset)
-        .filter(
-            ReferenceDataset.dataset_type == ReferenceDatasetTypeEnum.ADDRESS_CASS,
-            ReferenceDataset.status == ReferenceDatasetStatusEnum.ACTIVE,
+    acxiom_db, should_close = open_acxiom_session(db)
+    try:
+        ds = (
+            acxiom_db.query(ReferenceDataset)
+            .filter(
+                ReferenceDataset.dataset_type == ReferenceDatasetTypeEnum.ADDRESS_CASS,
+                ReferenceDataset.status == ReferenceDatasetStatusEnum.ACTIVE,
+            )
+            .order_by(ReferenceDataset.version.desc())
+            .first()
         )
-        .order_by(ReferenceDataset.version.desc())
-        .first()
-    )
-    if ds is None:
+        schema = {
+            "std_address_line_1": pl.Utf8,
+            "std_city": pl.Utf8,
+            "std_state": pl.Utf8,
+            "zip5": pl.Utf8,
+            "zip4": pl.Utf8,
+            "is_multi_unit": pl.Boolean,
+        }
+        if ds is None:
+            return pl.DataFrame(schema=schema)
+        rows = acxiom_db.query(AddressReference).filter(AddressReference.dataset_id == ds.id).all()
+        if not rows:
+            return pl.DataFrame(schema=schema)
         return pl.DataFrame(
-            schema={
-                "std_address_line_1": pl.Utf8,
-                "std_city": pl.Utf8,
-                "std_state": pl.Utf8,
-                "zip5": pl.Utf8,
-                "zip4": pl.Utf8,
-                "is_multi_unit": pl.Boolean,
-            }
+            [
+                {
+                    "std_address_line_1": r.std_address_line_1,
+                    "std_city": r.std_city,
+                    "std_state": r.std_state,
+                    "zip5": r.zip5,
+                    "zip4": r.zip4,
+                    "is_multi_unit": r.is_multi_unit,
+                }
+                for r in rows
+            ]
         )
-    rows = db.query(AddressReference).filter(AddressReference.dataset_id == ds.id).all()
-    if not rows:
-        return pl.DataFrame(
-            schema={
-                "std_address_line_1": pl.Utf8,
-                "std_city": pl.Utf8,
-                "std_state": pl.Utf8,
-                "zip5": pl.Utf8,
-                "zip4": pl.Utf8,
-                "is_multi_unit": pl.Boolean,
-            }
-        )
-    return pl.DataFrame(
-        [
-            {
-                "std_address_line_1": r.std_address_line_1,
-                "std_city": r.std_city,
-                "std_state": r.std_state,
-                "zip5": r.zip5,
-                "zip4": r.zip4,
-                "is_multi_unit": r.is_multi_unit,
-            }
-            for r in rows
-        ]
-    )
+    finally:
+        if should_close:
+            acxiom_db.close()
 
 
 def _load_active_movers_ref_df(db: Session) -> pl.DataFrame:
-    ds = (
-        db.query(ReferenceDataset)
-        .filter(
-            ReferenceDataset.dataset_type == ReferenceDatasetTypeEnum.MOVERS_NCOA,
-            ReferenceDataset.status == ReferenceDatasetStatusEnum.ACTIVE,
+    acxiom_db, should_close = open_acxiom_session(db)
+    try:
+        ds = (
+            acxiom_db.query(ReferenceDataset)
+            .filter(
+                ReferenceDataset.dataset_type == ReferenceDatasetTypeEnum.MOVERS_NCOA,
+                ReferenceDataset.status == ReferenceDatasetStatusEnum.ACTIVE,
+            )
+            .order_by(ReferenceDataset.version.desc())
+            .first()
         )
-        .order_by(ReferenceDataset.version.desc())
-        .first()
-    )
-    schema = {
-        "std_first_name": pl.Utf8,
-        "std_last_name": pl.Utf8,
-        "old_std_address": pl.Utf8,
-        "old_zip5": pl.Utf8,
-        "new_address_line_1": pl.Utf8,
-        "new_city": pl.Utf8,
-        "new_state": pl.Utf8,
-        "new_zip5": pl.Utf8,
-        "new_zip4": pl.Utf8,
-        "move_date": pl.Date,
-    }
-    if ds is None:
-        return pl.DataFrame(schema=schema)
-    rows = db.query(MoversReference).filter(MoversReference.dataset_id == ds.id).all()
-    if not rows:
-        return pl.DataFrame(schema=schema)
-    return pl.DataFrame(
-        [
-            {
-                "std_first_name": r.std_first_name,
-                "std_last_name": r.std_last_name,
-                "old_std_address": r.old_std_address,
-                "old_zip5": r.old_zip5,
-                "new_address_line_1": r.new_address_line_1,
-                "new_city": r.new_city,
-                "new_state": r.new_state,
-                "new_zip5": r.new_zip5,
-                "new_zip4": r.new_zip4,
-                "move_date": r.move_date,
-            }
-            for r in rows
-        ]
-    )
+        schema = {
+            "std_first_name": pl.Utf8,
+            "std_last_name": pl.Utf8,
+            "old_std_address": pl.Utf8,
+            "old_zip5": pl.Utf8,
+            "new_address_line_1": pl.Utf8,
+            "new_city": pl.Utf8,
+            "new_state": pl.Utf8,
+            "new_zip5": pl.Utf8,
+            "new_zip4": pl.Utf8,
+            "move_date": pl.Date,
+        }
+        if ds is None:
+            return pl.DataFrame(schema=schema)
+        rows = acxiom_db.query(MoversReference).filter(MoversReference.dataset_id == ds.id).all()
+        if not rows:
+            return pl.DataFrame(schema=schema)
+        return pl.DataFrame(
+            [
+                {
+                    "std_first_name": r.std_first_name,
+                    "std_last_name": r.std_last_name,
+                    "old_std_address": r.old_std_address,
+                    "old_zip5": r.old_zip5,
+                    "new_address_line_1": r.new_address_line_1,
+                    "new_city": r.new_city,
+                    "new_state": r.new_state,
+                    "new_zip5": r.new_zip5,
+                    "new_zip4": r.new_zip4,
+                    "move_date": r.move_date,
+                }
+                for r in rows
+            ]
+        )
+    finally:
+        if should_close:
+            acxiom_db.close()
 
 
 def _load_active_suppression_map(
