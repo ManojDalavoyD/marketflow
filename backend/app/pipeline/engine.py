@@ -15,7 +15,27 @@ VALID_US_STATES: frozenset[str] = frozenset(
     }
 )
 
+US_STATE_NAME_TO_CODE: dict[str, str] = {
+    "ALABAMA": "AL", "ALASKA": "AK", "ARIZONA": "AZ", "ARKANSAS": "AR",
+    "CALIFORNIA": "CA", "COLORADO": "CO", "CONNECTICUT": "CT", "DELAWARE": "DE",
+    "FLORIDA": "FL", "GEORGIA": "GA", "HAWAII": "HI", "IDAHO": "ID",
+    "ILLINOIS": "IL", "INDIANA": "IN", "IOWA": "IA", "KANSAS": "KS",
+    "KENTUCKY": "KY", "LOUISIANA": "LA", "MAINE": "ME", "MARYLAND": "MD",
+    "MASSACHUSETTS": "MA", "MICHIGAN": "MI", "MINNESOTA": "MN", "MISSISSIPPI": "MS",
+    "MISSOURI": "MO", "MONTANA": "MT", "NEBRASKA": "NE", "NEVADA": "NV",
+    "NEW HAMPSHIRE": "NH", "NEW JERSEY": "NJ", "NEW MEXICO": "NM", "NEW YORK": "NY",
+    "NORTH CAROLINA": "NC", "NORTH DAKOTA": "ND", "OHIO": "OH", "OKLAHOMA": "OK",
+    "OREGON": "OR", "PENNSYLVANIA": "PA", "RHODE ISLAND": "RI", "SOUTH CAROLINA": "SC",
+    "SOUTH DAKOTA": "SD", "TENNESSEE": "TN", "TEXAS": "TX", "UTAH": "UT",
+    "VERMONT": "VT", "VIRGINIA": "VA", "WASHINGTON": "WA", "WEST VIRGINIA": "WV",
+    "WISCONSIN": "WI", "WYOMING": "WY", "DISTRICT OF COLUMBIA": "DC",
+}
+
 STREET_REPLACEMENTS: list[tuple[str, str]] = [
+    (r"\bNORTHEAST\b", "NE"),
+    (r"\bNORTHWEST\b", "NW"),
+    (r"\bSOUTHEAST\b", "SE"),
+    (r"\bSOUTHWEST\b", "SW"),
     (r"\bNORTH\b", "N"),
     (r"\bSOUTH\b", "S"),
     (r"\bEAST\b", "E"),
@@ -23,11 +43,20 @@ STREET_REPLACEMENTS: list[tuple[str, str]] = [
     (r"\bSTREET\b", "ST"),
     (r"\bAVENUE\b", "AVE"),
     (r"\bBOULEVARD\b", "BLVD"),
+    (r"\bPARKWAY\b", "PKWY"),
+    (r"\bHIGHWAY\b", "HWY"),
     (r"\bROAD\b", "RD"),
     (r"\bDRIVE\b", "DR"),
     (r"\bLANE\b", "LN"),
+    (r"\bCOURT\b", "CT"),
+    (r"\bCIRCLE\b", "CIR"),
+    (r"\bPLACE\b", "PL"),
+    (r"\bTERRACE\b", "TER"),
+    (r"\bTRAIL\b", "TRL"),
     (r"\bAPARTMENT\b", "APT"),
     (r"\bSUITE\b", "STE"),
+    (r"\bBUILDING\b", "BLDG"),
+    (r"\bFLOOR\b", "FL"),
     (r"#\s*", "APT "),
 ]
 
@@ -53,6 +82,13 @@ def _normalise_address_py(val: str | None) -> str:
     for pattern, repl in STREET_REPLACEMENTS:
         text = re.sub(pattern, repl, text)
     return re.sub(r"\s+", " ", text).strip()
+
+
+def _normalise_state_py(val: str | None) -> str:
+    text = _normalise_text_py(val)
+    if text in VALID_US_STATES:
+        return text
+    return US_STATE_NAME_TO_CODE.get(text, text)
 
 
 def step_intake_and_map(
@@ -144,6 +180,13 @@ def step_validate(df: pl.DataFrame, validation_cfg: dict[str, Any]) -> tuple[pl.
         .alias("_effective_age")
     )
 
+    df = df.with_columns(
+        pl.col("state").map_elements(_normalise_state_py, return_dtype=pl.Utf8).alias("_norm_state")
+    )
+
+    has_zip = pl.col("zip").is_not_null() & (pl.col("zip").str.strip_chars() != "")
+    has_state = pl.col("_norm_state") != ""
+
     reason_expr = (
         pl.when(
             pl.col("first_name").is_null()
@@ -152,10 +195,6 @@ def step_validate(df: pl.DataFrame, validation_cfg: dict[str, Any]) -> tuple[pl.
             | (pl.col("last_name").str.strip_chars() == "")
             | pl.col("address_line_1").is_null()
             | (pl.col("address_line_1").str.strip_chars() == "")
-            | pl.col("city").is_null()
-            | (pl.col("city").str.strip_chars() == "")
-            | pl.col("state").is_null()
-            | pl.col("zip").is_null()
         )
         .then(pl.lit("VAL_MISSING_REQUIRED"))
         .when(
@@ -164,9 +203,9 @@ def step_validate(df: pl.DataFrame, validation_cfg: dict[str, Any]) -> tuple[pl.
             | pl.col("address_line_1").str.to_uppercase().str.strip_chars().is_in(junk_tokens)
         )
         .then(pl.lit("VAL_JUNK_VALUE"))
-        .when(~pl.col("zip").str.strip_chars().str.contains(r"^\d{5}(-\d{4})?$"))
+        .when(has_zip & (~pl.col("zip").str.strip_chars().str.contains(r"^\d{5}(-\d{4})?$")))
         .then(pl.lit("VAL_INVALID_ZIP"))
-        .when(~pl.col("state").str.to_uppercase().str.strip_chars().is_in(list(VALID_US_STATES)))
+        .when(has_state & (~pl.col("_norm_state").is_in(list(VALID_US_STATES))))
         .then(pl.lit("VAL_INVALID_STATE"))
         .when(pl.col("_dob_parsed").is_not_null() & (pl.col("_dob_parsed") >= pl.lit(today)))
         .then(pl.lit("VAL_FUTURE_DOB"))
@@ -204,13 +243,13 @@ def step_standardise_and_cass(
     reject_missing_unit = bool(postal_cfg.get("reject_missing_unit", False))
 
     df = df.with_columns(
-        pl.col("first_name").map_elements(_normalise_text_py, return_dtype=pl.Utf8).alias("std_first_name"),
-        pl.col("last_name").map_elements(_normalise_text_py, return_dtype=pl.Utf8).alias("std_last_name"),
-        pl.col("address_line_1").map_elements(_normalise_address_py, return_dtype=pl.Utf8).alias("std_address_line_1"),
-        pl.col("address_line_2").map_elements(_normalise_address_py, return_dtype=pl.Utf8).alias("std_address_line_2"),
-        pl.col("city").map_elements(_normalise_text_py, return_dtype=pl.Utf8).alias("std_city"),
-        pl.col("state").map_elements(_normalise_text_py, return_dtype=pl.Utf8).alias("std_state"),
-        pl.col("zip").str.slice(0, 5).alias("zip5"),
+        pl.col("first_name").map_elements(_normalise_text_py, return_dtype=pl.Utf8).fill_null("").alias("std_first_name"),
+        pl.col("last_name").map_elements(_normalise_text_py, return_dtype=pl.Utf8).fill_null("").alias("std_last_name"),
+        pl.col("address_line_1").map_elements(_normalise_address_py, return_dtype=pl.Utf8).fill_null("").alias("std_address_line_1"),
+        pl.col("address_line_2").map_elements(_normalise_address_py, return_dtype=pl.Utf8).fill_null("").alias("std_address_line_2"),
+        pl.col("city").map_elements(_normalise_text_py, return_dtype=pl.Utf8).fill_null("").alias("std_city"),
+        pl.col("state").map_elements(_normalise_state_py, return_dtype=pl.Utf8).fill_null("").alias("std_state"),
+        pl.col("zip").fill_null("").str.strip_chars().str.slice(0, 5).alias("zip5"),
     )
 
     # Track standardisation changes on active rows
@@ -218,6 +257,7 @@ def step_standardise_and_cass(
         (
             (pl.col("std_address_line_1") != pl.col("address_line_1").fill_null(""))
             | (pl.col("std_first_name") != pl.col("first_name").fill_null(""))
+            | (pl.col("std_state") != pl.col("state").fill_null(""))
         ).alias("_std_changed")
     )
 
@@ -231,13 +271,47 @@ def step_standardise_and_cass(
             ["std_address_line_1", "std_city", "std_state", "zip5", "zip4", "is_multi_unit"]
         ).unique(subset=["std_address_line_1", "std_city", "std_state", "zip5"])
         df = df.join(ref, on=["std_address_line_1", "std_city", "std_state", "zip5"], how="left")
+
+        # CASS Enrichment: if zip5 was missing, match on (address, city, state) to fill zip5 + zip4
+        ref_no_zip = (
+            ref.unique(subset=["std_address_line_1", "std_city", "std_state"])
+            .rename({"zip5": "_ref_zip5", "zip4": "_ref_zip4", "is_multi_unit": "_ref_multi"})
+        )
+        df = df.join(ref_no_zip, on=["std_address_line_1", "std_city", "std_state"], how="left")
+        enrich_from_addr = pl.col("zip4").is_null() & (pl.col("zip5") == "") & pl.col("_ref_zip5").is_not_null()
         df = df.with_columns(
-            pl.when(pl.col("zip4").is_null())
+            pl.when(enrich_from_addr).then(pl.col("_ref_zip5")).otherwise(pl.col("zip5")).alias("zip5"),
+            pl.when(enrich_from_addr).then(pl.col("_ref_zip4")).otherwise(pl.col("zip4")).alias("zip4"),
+            pl.when(enrich_from_addr).then(pl.col("_ref_multi")).otherwise(pl.col("is_multi_unit")).alias("is_multi_unit"),
+            (pl.col("_std_changed") | enrich_from_addr).alias("_std_changed"),
+        ).drop(["_ref_zip5", "_ref_zip4", "_ref_multi"])
+
+        # CASS Enrichment: if city or state was missing, match on (address, zip5) to fill city + state + zip4
+        ref_by_zip = (
+            ref.unique(subset=["std_address_line_1", "zip5"])
+            .rename({"std_city": "_ref_city", "std_state": "_ref_state", "zip4": "_ref_zip4_b", "is_multi_unit": "_ref_multi_b"})
+        )
+        df = df.join(ref_by_zip, on=["std_address_line_1", "zip5"], how="left")
+        enrich_from_zip = (
+            pl.col("zip4").is_null()
+            & ((pl.col("std_city") == "") | (pl.col("std_state") == ""))
+            & pl.col("_ref_zip4_b").is_not_null()
+        )
+        df = df.with_columns(
+            pl.when(enrich_from_zip).then(pl.col("_ref_city")).otherwise(pl.col("std_city")).alias("std_city"),
+            pl.when(enrich_from_zip).then(pl.col("_ref_state")).otherwise(pl.col("std_state")).alias("std_state"),
+            pl.when(enrich_from_zip).then(pl.col("_ref_zip4_b")).otherwise(pl.col("zip4")).alias("zip4"),
+            pl.when(enrich_from_zip).then(pl.col("_ref_multi_b")).otherwise(pl.col("is_multi_unit")).alias("is_multi_unit"),
+            (pl.col("_std_changed") | enrich_from_zip).alias("_std_changed"),
+        ).drop(["_ref_city", "_ref_state", "_ref_zip4_b", "_ref_multi_b"])
+
+        df = df.with_columns(
+            pl.when(pl.col("zip4").is_null() | (pl.col("zip5") == ""))
             .then(pl.lit("not_deliverable"))
             .when(
                 pl.col("is_multi_unit").fill_null(False)
                 & (pl.col("std_address_line_2") == "")
-                & (~pl.col("std_address_line_1").str.contains(r"\b(APT|STE)\b"))
+                & (~pl.col("std_address_line_1").str.contains(r"\b(APT|STE|UNIT|FL|BLDG)\b"))
             )
             .then(pl.lit("missing_unit"))
             .otherwise(pl.lit("confirmed"))
