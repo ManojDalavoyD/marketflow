@@ -1,10 +1,13 @@
+import json
 from datetime import date
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import check_partner_access, get_accessible_partner_ids, require_roles
 from app.db.session import get_db
+from app.models.partner import PartnerLayout
 from app.models.run import Run
 from app.models.user import RoleEnum, User
 from app.schemas.run import RunResponse, RunReviewAction
@@ -24,6 +27,7 @@ async def upload_and_run(
     campaign_code: str = Form(...),
     product_code: str = Form("DEFAULT"),
     received_date: date = Form(...),
+    column_map_json: str | None = Form(default=None),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     current_user: User = Depends(
@@ -36,6 +40,43 @@ async def upload_and_run(
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else "csv"
     raw_bytes = await file.read()
 
+    layout_id: int | None = None
+    if column_map_json and column_map_json.strip():
+        try:
+            parsed_map = json.loads(column_map_json)
+            if not isinstance(parsed_map, dict) or not parsed_map:
+                raise ValueError("column_map_json must be a non-empty JSON object")
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid column_map_json: {exc}",
+            ) from exc
+
+        max_ver = (
+            db.query(func.max(PartnerLayout.version))
+            .filter(PartnerLayout.partner_id == partner_id)
+            .scalar()
+            or 0
+        )
+        mandatory = [
+            src
+            for src, target in parsed_map.items()
+            if target in {"first_name", "last_name", "address_line_1"}
+        ]
+        custom_layout = PartnerLayout(
+            partner_id=partner_id,
+            version=max_ver + 1,
+            name=f"Job Layout ({campaign_code}) v{max_ver + 1}",
+            file_format=ext if ext in {"csv", "xlsx"} else "csv",
+            column_map=parsed_map,
+            mandatory_source_columns=mandatory,
+            is_active=False,
+            created_by_user_id=current_user.id,
+        )
+        db.add(custom_layout)
+        db.flush()
+        layout_id = custom_layout.id
+
     run = create_run_from_bytes(
         db,
         partner_id=partner_id,
@@ -47,6 +88,10 @@ async def upload_and_run(
         raw_bytes=raw_bytes,
         actor=current_user,
     )
+    if layout_id is not None:
+        run.layout_id = layout_id
+        db.commit()
+        db.refresh(run)
     return execute_pipeline_for_run(db, run=run, actor=current_user)
 
 
