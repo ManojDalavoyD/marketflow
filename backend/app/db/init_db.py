@@ -4,7 +4,7 @@ from sqlalchemy import inspect, text
 
 from app.core.security import hash_password
 from app.db.base import Base
-from app.db.session import SessionLocal, engine
+from app.db.session import AcxiomSessionLocal, SessionLocal, acxiom_engine, engine
 
 # Import all ORM models so Base.metadata registers every table cleanly
 from app.models.approval import ApprovalRequest  # noqa: F401
@@ -35,8 +35,16 @@ from app.services.rules_service import DEFAULT_RULE_CONFIG
 
 
 def init_db() -> None:
-    """Create all database tables and apply lightweight additive column migrations."""
+    """Create Company & Acxiom Vendor database tables and apply additive migrations."""
     Base.metadata.create_all(bind=engine)
+    if acxiom_engine is not engine:
+        acxiom_tables = [
+            AcxiomSuppressionFeed.__table__,
+            ReferenceDataset.__table__,
+            AddressReference.__table__,
+            MoversReference.__table__,
+        ]
+        Base.metadata.create_all(bind=acxiom_engine, tables=acxiom_tables)
     inspector = inspect(engine)
     if "suppression_lists" in inspector.get_table_names():
         cols = {c["name"] for c in inspector.get_columns("suppression_lists")}
@@ -132,18 +140,22 @@ def seed_initial_data() -> None:
             db.add(rs)
             db.commit()
 
-        _seed_us_postal_reference_data(db)
-        _seed_baseline_suppression_data(db)
+        acxiom_db = AcxiomSessionLocal() if acxiom_engine is not engine else db
+        try:
+            admin = db.query(User).filter_by(role=RoleEnum.ADMIN).first() or db.query(User).first()
+            admin_id = admin.id if admin else 1
+            _seed_us_postal_reference_data(acxiom_db, admin_id=admin_id)
+            _seed_baseline_suppression_data(db, acxiom_db)
+        finally:
+            if acxiom_db is not db:
+                acxiom_db.close()
     finally:
         db.close()
 
 
-def _seed_us_postal_reference_data(db) -> None:
-    """Seed baseline US CASS & NCOALink reference datasets if none exist."""
-    if db.query(ReferenceDataset).count() > 0:
-        return
-    admin = db.query(User).filter_by(role=RoleEnum.ADMIN).first() or db.query(User).first()
-    if admin is None:
+def _seed_us_postal_reference_data(acxiom_db, *, admin_id: int = 1) -> None:
+    """Seed baseline US CASS & NCOALink reference datasets in Acxiom RDS if none exist."""
+    if acxiom_db.query(ReferenceDataset).count() > 0:
         return
 
     cass_rows = [
@@ -168,12 +180,12 @@ def _seed_us_postal_reference_data(db) -> None:
         name="USPS CASS Baseline v1",
         record_count=len(cass_rows),
         status=ReferenceDatasetStatusEnum.ACTIVE,
-        uploaded_by_user_id=admin.id,
+        uploaded_by_user_id=admin_id,
     )
-    db.add(cass_ds)
-    db.flush()
+    acxiom_db.add(cass_ds)
+    acxiom_db.flush()
     for addr, city, state, zip5, zip4, multi, units in cass_rows:
-        db.add(
+        acxiom_db.add(
             AddressReference(
                 dataset_id=cass_ds.id,
                 std_address_line_1=addr,
@@ -196,12 +208,12 @@ def _seed_us_postal_reference_data(db) -> None:
         name="USPS NCOALink Baseline v1",
         record_count=len(ncoa_rows),
         status=ReferenceDatasetStatusEnum.ACTIVE,
-        uploaded_by_user_id=admin.id,
+        uploaded_by_user_id=admin_id,
     )
-    db.add(ncoa_ds)
-    db.flush()
+    acxiom_db.add(ncoa_ds)
+    acxiom_db.flush()
     for fn, ln, old_addr, old_zip, new_addr, new_city, new_st, new_z5, new_z4, mdate in ncoa_rows:
-        db.add(
+        acxiom_db.add(
             MoversReference(
                 dataset_id=ncoa_ds.id,
                 std_first_name=fn,
@@ -216,11 +228,12 @@ def _seed_us_postal_reference_data(db) -> None:
                 move_date=mdate,
             )
         )
-    db.commit()
+    acxiom_db.commit()
 
 
-def _seed_baseline_suppression_data(db) -> None:
-    """Seed baseline suppression lists (all 4 types) and regulatory state exclusions if empty."""
+def _seed_baseline_suppression_data(db, acxiom_db=None) -> None:
+    """Seed baseline suppression lists, Acxiom Vendor feed (DO_NOT_MAIL/DECEASED), and LBG CRM feed."""
+    vendor_db = acxiom_db if acxiom_db is not None else db
     admin = db.query(User).filter_by(role=RoleEnum.ADMIN).first() or db.query(User).first()
     if admin is None:
         return
@@ -287,8 +300,8 @@ def _seed_baseline_suppression_data(db) -> None:
             )
         )
 
-    if db.query(AcxiomSuppressionFeed).count() == 0:
-        db.add_all(
+    if vendor_db.query(AcxiomSuppressionFeed).count() == 0:
+        vendor_db.add_all(
             [
                 AcxiomSuppressionFeed(
                     list_type=SuppressionListTypeEnum.DO_NOT_MAIL,
@@ -308,6 +321,7 @@ def _seed_baseline_suppression_data(db) -> None:
                 ),
             ]
         )
+        vendor_db.commit()
 
     if db.query(CrmCustomerFeed).count() == 0:
         db.add_all(

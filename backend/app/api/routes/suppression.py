@@ -6,7 +6,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_roles
-from app.db.session import get_db
+from app.db.session import get_acxiom_db, get_db
 from app.models.approval import ApprovalTypeEnum
 from app.models.suppression import (
     AcxiomSuppressionFeed,
@@ -208,6 +208,7 @@ def sync_suppression_from_rds_source(
     name: str = Form(...),
     product_code: str | None = Form(default=None),
     db: Session = Depends(get_db),
+    acxiom_db: Session = Depends(get_acxiom_db),
     current_user: User = Depends(
         require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST)
     ),
@@ -215,7 +216,7 @@ def sync_suppression_from_rds_source(
     """Pull suppression records from Acxiom Vendor RDS (DNM/Deceased) or LBG CRM RDS (Existing/Prior)."""
     if list_type in {SuppressionListTypeEnum.DO_NOT_MAIL, SuppressionListTypeEnum.DECEASED}:
         rows = (
-            db.query(AcxiomSuppressionFeed)
+            acxiom_db.query(AcxiomSuppressionFeed)
             .filter(AcxiomSuppressionFeed.list_type == list_type)
             .all()
         )
