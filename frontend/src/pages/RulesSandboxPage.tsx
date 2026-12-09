@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { apiRequest } from '../api/client'
-import { Button, Card, EmptyState, Input, StatusBadge, useToast } from '../components/ui'
+import { Button, Card, EmptyState, Input, Select, StatusBadge, useToast } from '../components/ui'
 
 interface RuleSetItem {
   id: number
@@ -23,8 +23,13 @@ interface SandboxResult {
 
 export function RulesSandboxPage() {
   const { notify } = useToast()
+  const today = new Date().toISOString().slice(0, 10)
   const [ruleSets, setRuleSets] = useState<RuleSetItem[]>([])
+  const [partners, setPartners] = useState<Array<{ id: number; code: string; name: string }>>([])
+  const [partnerId, setPartnerId] = useState('')
   const [name, setName] = useState('Standard Rules v2')
+  const [effectiveFrom, setEffectiveFrom] = useState(today)
+  const [dedupeLevel, setDedupeLevel] = useState<'household' | 'individual'>('household')
   const [stopPct, setStopPct] = useState('8.0')
   const [sandboxRunId, setSandboxRunId] = useState('1')
   const [sandboxQtyCap, setSandboxQtyCap] = useState('1')
@@ -32,6 +37,9 @@ export function RulesSandboxPage() {
 
   function load() {
     apiRequest<RuleSetItem[]>('/api/v1/rules/rule-sets').then(setRuleSets)
+    apiRequest<Array<{ id: number; code: string; name: string }>>('/api/v1/partners')
+      .then(setPartners)
+      .catch(() => setPartners([]))
   }
 
   useEffect(load, [])
@@ -43,7 +51,9 @@ export function RulesSandboxPage() {
         method: 'POST',
         body: JSON.stringify({
           name,
-          effective_from: new Date().toISOString().slice(0, 10),
+          partner_id: partnerId ? Number(partnerId) : null,
+          effective_from: effectiveFrom,
+          config: { deduplication: { level: dedupeLevel } },
           tolerances: [
             { step_name: 'postal_cass', metric_name: 'not_deliverable_pct', warn_pct: 5.0, stop_pct: Number(stopPct) },
           ],
@@ -87,6 +97,30 @@ export function RulesSandboxPage() {
         <Card title="Create RuleSet & Tolerance Version">
           <form onSubmit={createRules} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <Input label="RuleSet Name" value={name} onChange={(e) => setName(e.target.value)} required />
+            <Select label="Partner Scope" value={partnerId} onChange={(e) => setPartnerId(e.target.value)}>
+              <option value="">Global (All Partners)</option>
+              {partners.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.code})
+                </option>
+              ))}
+            </Select>
+            <Input
+              label="Effective From (past dates disabled)"
+              type="date"
+              min={today}
+              value={effectiveFrom}
+              onChange={(e) => setEffectiveFrom(e.target.value)}
+              required
+            />
+            <Select
+              label="Deduplication Mode"
+              value={dedupeLevel}
+              onChange={(e) => setDedupeLevel(e.target.value as 'household' | 'individual')}
+            >
+              <option value="household">Household (1 mail per roof / address)</option>
+              <option value="individual">Individual (exact person only)</option>
+            </Select>
             <Input label="CASS Not-Deliverable Stop % (warn=5%)" type="number" step="0.5" value={stopPct} onChange={(e) => setStopPct(e.target.value)} required />
             <Button type="submit">Submit for Approval</Button>
           </form>

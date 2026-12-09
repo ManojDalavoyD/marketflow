@@ -5,7 +5,6 @@ import {
   BarChart3,
   Building2,
   CheckSquare,
-  FileSearch,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -17,14 +16,13 @@ import { canAccessRoute } from '../config/rbac'
 import { useAuth } from '../context/AuthContext'
 
 const NAV_ITEMS = [
-  { to: '/', label: 'Dashboard & Trends', icon: LayoutDashboard },
-  { to: '/upload', label: 'Upload & Mapping', icon: UploadCloud },
-  { to: '/dbm-reports', label: 'DBM Reports & AI', icon: BarChart3 },
-  { to: '/lineage', label: 'Record Lineage', icon: FileSearch },
-  { to: '/approvals', label: 'Approvals Queue', icon: CheckSquare },
-  { to: '/suppression', label: 'Suppression & Rules', icon: ShieldBan },
+  { to: '/', label: 'Jobs Overview', icon: LayoutDashboard },
+  { to: '/upload', label: 'New Job', icon: UploadCloud },
+  { to: '/dbm-reports', label: 'DBM Reports', icon: BarChart3 },
+  { to: '/approvals', label: 'Approvals', icon: CheckSquare },
+  { to: '/suppression', label: 'Suppression', icon: ShieldBan },
   { to: '/rules', label: 'Rules & Sandbox', icon: Sliders },
-  { to: '/partners', label: 'Partners & Calendar', icon: Building2 },
+  { to: '/partners', label: 'Partners', icon: Building2 },
   { to: '/admin', label: 'Admin & Operations', icon: Activity },
 ]
 

@@ -61,6 +61,12 @@ class Run(Base):
     layout_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("partner_layouts.id"), nullable=True
     )
+    suppress_existing_customers: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    suppress_prior_responders: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    job_suppression_list_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("suppression_lists.id"), nullable=True
+    )
+    job_suppression_list_ids: Mapped[list[int]] = mapped_column(JSON, nullable=False, default=list)
 
     status: Mapped[RunStatusEnum] = mapped_column(
         Enum(RunStatusEnum, name="run_status_enum"),

@@ -7,7 +7,6 @@ import { AdminOpsPage } from './pages/AdminOpsPage'
 import { ApprovalsPage } from './pages/ApprovalsPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { DbmReportsPage } from './pages/DbmReportsPage'
-import { LineagePage } from './pages/LineagePage'
 import { LoginPage } from './pages/LoginPage'
 import { PartnersPage } from './pages/PartnersPage'
 import { RulesSandboxPage } from './pages/RulesSandboxPage'
@@ -42,7 +41,6 @@ function ProtectedRoutes() {
         />
         <Route path="/runs/:id" element={<RunDetailPage />} />
         <Route path="/dbm-reports" element={<DbmReportsPage />} />
-        <Route path="/lineage" element={<LineagePage />} />
         <Route
           path="/approvals"
           element={

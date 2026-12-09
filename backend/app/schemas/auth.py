@@ -23,6 +23,13 @@ class UserCreate(BaseModel):
     partner_ids: list[int] = Field(default_factory=list)
 
 
+class UserUpdate(BaseModel):
+    full_name: str | None = Field(default=None, min_length=1, max_length=255)
+    role: RoleEnum | None = None
+    partner_ids: list[int] | None = None
+    is_active: bool | None = None
+
+
 class UserResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

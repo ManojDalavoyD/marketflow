@@ -179,7 +179,9 @@ def test_s3_auto_intake_duplicate_guard_sandbox_and_purge(
     )
     assert poll1.status_code == 200
     assert poll1.json()["runs_triggered"] == 1
-    assert len(notifier.emails) == 1
+    assert len(notifier.emails) == 2
+    recipients = {email for email, _ in notifier.emails}
+    assert recipients == {"ops@bankauto.com", "dbm-team@lbg.com"}
 
     # 2nd poll skips duplicate SHA-256
     poll2 = client.post(

@@ -43,6 +43,15 @@ interface AccessRequestItem {
   created_at: string
 }
 
+interface PlatformUserItem {
+  id: number
+  email: string
+  full_name: string
+  role: RoleName
+  partner_ids: number[]
+  is_active: boolean
+}
+
 const ALL_ROLES: RoleName[] = ['Admin', 'Data Operations', 'Analyst', 'Read-only']
 
 export function AdminOpsPage() {
@@ -53,6 +62,7 @@ export function AdminOpsPage() {
   const [metrics, setMetrics] = useState<MetricsData | null>(null)
   const [health, setHealth] = useState('checking...')
   const [accessRequests, setAccessRequests] = useState<AccessRequestItem[]>([])
+  const [platformUsers, setPlatformUsers] = useState<PlatformUserItem[]>([])
   const [roleDrafts, setRoleDrafts] = useState<Record<number, RoleName>>({})
   const [partnerDrafts, setPartnerDrafts] = useState<Record<number, string>>({})
 
@@ -64,6 +74,9 @@ export function AdminOpsPage() {
     apiRequest<RefDataset[]>('/api/v1/reference/datasets').then(setRefs).catch(() => {})
     apiRequest<AuditItem[]>('/api/v1/audit-logs?limit=25').then(setAudits).catch(() => {})
     if (user?.role === 'Admin') {
+      apiRequest<PlatformUserItem[]>('/api/v1/auth/users')
+        .then(setPlatformUsers)
+        .catch(() => {})
       apiRequest<AccessRequestItem[]>('/api/v1/auth/access-requests')
         .then((items) => {
           setAccessRequests(items)
@@ -112,6 +125,19 @@ export function AdminOpsPage() {
     }
   }
 
+  async function toggleUserActive(target: PlatformUserItem) {
+    try {
+      await apiRequest(`/api/v1/auth/users/${target.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: !target.is_active }),
+      })
+      notify('success', `${target.email} ${target.is_active ? 'suspended' : 'reactivated'}`)
+      load()
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'User update failed')
+    }
+  }
+
   async function triggerPoll() {
     try {
       const res = await apiRequest<{ runs_triggered: number }>('/api/v1/operations/poll-intake', { method: 'POST' })
@@ -156,6 +182,49 @@ export function AdminOpsPage() {
         <StatCard label="Mailable Output" value={metrics?.total_records_mailable.toLocaleString() || '0'} accent="primary" />
         <StatCard label="Reference Datasets" value={refs.length} />
       </div>
+
+      {user?.role === 'Admin' && (
+        <Card title="User &amp; Role Management (Admin Only)">
+          <div className="mf-table-wrap">
+            <table className="mf-table">
+              <thead>
+                <tr>
+                  <th>ID</th>
+                  <th>User</th>
+                  <th>Role</th>
+                  <th>Partner Scope</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>
+                {platformUsers.map((u) => (
+                  <tr key={u.id}>
+                    <td>#{u.id}</td>
+                    <td>
+                      <div style={{ fontWeight: 600 }}>{u.full_name}</div>
+                      <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>{u.email}</div>
+                    </td>
+                    <td>{u.role}</td>
+                    <td>{u.partner_ids.length ? u.partner_ids.join(', ') : 'Global'}</td>
+                    <td><StatusBadge status={u.is_active ? 'ACTIVE' : 'REJECTED'} /></td>
+                    <td>
+                      <Button
+                        size="sm"
+                        variant={u.is_active ? 'danger' : 'secondary'}
+                        disabled={u.id === user.id}
+                        onClick={() => toggleUserActive(u)}
+                      >
+                        {u.is_active ? 'Suspend' : 'Activate'}
+                      </Button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      )}
 
       {user?.role === 'Admin' && (
         <Card title="User Access & Signup Requests (Admin Only)">

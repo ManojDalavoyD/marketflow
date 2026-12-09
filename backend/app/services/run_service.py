@@ -4,10 +4,11 @@ from typing import Any
 
 import polars as pl
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import get_settings
 from app.core.pii import encrypt_pii, format_pii_record
+from app.db.session import open_acxiom_session
 from app.models.approval import ApprovalTypeEnum
 from app.models.dbm import DbmJobReport, DbmVerificationStatusEnum
 from app.models.partner import Partner, PartnerLayout
@@ -18,6 +19,7 @@ from app.models.reference import (
     ReferenceDatasetStatusEnum,
     ReferenceDatasetTypeEnum,
 )
+from app.models.rules import RuleSet
 from app.models.run import (
     RecordLineage,
     Run,
@@ -29,6 +31,7 @@ from app.models.suppression import (
     StateProductExclusion,
     SuppressionEntry,
     SuppressionList,
+    SuppressionListTypeEnum,
     SuppressionStatusEnum,
 )
 from app.models.user import User
@@ -52,105 +55,137 @@ from app.services.storage import StorageBackend, compute_sha256, get_storage_bac
 
 
 def _load_active_address_ref_df(db: Session) -> pl.DataFrame:
-    ds = (
-        db.query(ReferenceDataset)
-        .filter(
-            ReferenceDataset.dataset_type == ReferenceDatasetTypeEnum.ADDRESS_CASS,
-            ReferenceDataset.status == ReferenceDatasetStatusEnum.ACTIVE,
+    acxiom_db, should_close = open_acxiom_session(db)
+    try:
+        ds = (
+            acxiom_db.query(ReferenceDataset)
+            .filter(
+                ReferenceDataset.dataset_type == ReferenceDatasetTypeEnum.ADDRESS_CASS,
+                ReferenceDataset.status == ReferenceDatasetStatusEnum.ACTIVE,
+            )
+            .order_by(ReferenceDataset.version.desc())
+            .first()
         )
-        .order_by(ReferenceDataset.version.desc())
-        .first()
-    )
-    if ds is None:
+        schema = {
+            "std_address_line_1": pl.Utf8,
+            "std_city": pl.Utf8,
+            "std_state": pl.Utf8,
+            "zip5": pl.Utf8,
+            "zip4": pl.Utf8,
+            "is_multi_unit": pl.Boolean,
+        }
+        if ds is None:
+            return pl.DataFrame(schema=schema)
+        rows = acxiom_db.query(AddressReference).filter(AddressReference.dataset_id == ds.id).all()
+        if not rows:
+            return pl.DataFrame(schema=schema)
         return pl.DataFrame(
-            schema={
-                "std_address_line_1": pl.Utf8,
-                "std_city": pl.Utf8,
-                "std_state": pl.Utf8,
-                "zip5": pl.Utf8,
-                "zip4": pl.Utf8,
-                "is_multi_unit": pl.Boolean,
-            }
+            [
+                {
+                    "std_address_line_1": r.std_address_line_1,
+                    "std_city": r.std_city,
+                    "std_state": r.std_state,
+                    "zip5": r.zip5,
+                    "zip4": r.zip4,
+                    "is_multi_unit": r.is_multi_unit,
+                }
+                for r in rows
+            ]
         )
-    rows = db.query(AddressReference).filter(AddressReference.dataset_id == ds.id).all()
-    if not rows:
-        return pl.DataFrame(
-            schema={
-                "std_address_line_1": pl.Utf8,
-                "std_city": pl.Utf8,
-                "std_state": pl.Utf8,
-                "zip5": pl.Utf8,
-                "zip4": pl.Utf8,
-                "is_multi_unit": pl.Boolean,
-            }
-        )
-    return pl.DataFrame(
-        [
-            {
-                "std_address_line_1": r.std_address_line_1,
-                "std_city": r.std_city,
-                "std_state": r.std_state,
-                "zip5": r.zip5,
-                "zip4": r.zip4,
-                "is_multi_unit": r.is_multi_unit,
-            }
-            for r in rows
-        ]
-    )
+    finally:
+        if should_close:
+            acxiom_db.close()
 
 
 def _load_active_movers_ref_df(db: Session) -> pl.DataFrame:
-    ds = (
-        db.query(ReferenceDataset)
-        .filter(
-            ReferenceDataset.dataset_type == ReferenceDatasetTypeEnum.MOVERS_NCOA,
-            ReferenceDataset.status == ReferenceDatasetStatusEnum.ACTIVE,
+    acxiom_db, should_close = open_acxiom_session(db)
+    try:
+        ds = (
+            acxiom_db.query(ReferenceDataset)
+            .filter(
+                ReferenceDataset.dataset_type == ReferenceDatasetTypeEnum.MOVERS_NCOA,
+                ReferenceDataset.status == ReferenceDatasetStatusEnum.ACTIVE,
+            )
+            .order_by(ReferenceDataset.version.desc())
+            .first()
         )
-        .order_by(ReferenceDataset.version.desc())
-        .first()
-    )
-    schema = {
-        "std_first_name": pl.Utf8,
-        "std_last_name": pl.Utf8,
-        "old_std_address": pl.Utf8,
-        "old_zip5": pl.Utf8,
-        "new_address_line_1": pl.Utf8,
-        "new_city": pl.Utf8,
-        "new_state": pl.Utf8,
-        "new_zip5": pl.Utf8,
-        "new_zip4": pl.Utf8,
-        "move_date": pl.Date,
-    }
-    if ds is None:
-        return pl.DataFrame(schema=schema)
-    rows = db.query(MoversReference).filter(MoversReference.dataset_id == ds.id).all()
-    if not rows:
-        return pl.DataFrame(schema=schema)
-    return pl.DataFrame(
-        [
-            {
-                "std_first_name": r.std_first_name,
-                "std_last_name": r.std_last_name,
-                "old_std_address": r.old_std_address,
-                "old_zip5": r.old_zip5,
-                "new_address_line_1": r.new_address_line_1,
-                "new_city": r.new_city,
-                "new_state": r.new_state,
-                "new_zip5": r.new_zip5,
-                "new_zip4": r.new_zip4,
-                "move_date": r.move_date,
-            }
-            for r in rows
-        ]
-    )
+        schema = {
+            "std_first_name": pl.Utf8,
+            "std_last_name": pl.Utf8,
+            "old_std_address": pl.Utf8,
+            "old_zip5": pl.Utf8,
+            "new_address_line_1": pl.Utf8,
+            "new_city": pl.Utf8,
+            "new_state": pl.Utf8,
+            "new_zip5": pl.Utf8,
+            "new_zip4": pl.Utf8,
+            "move_date": pl.Date,
+        }
+        if ds is None:
+            return pl.DataFrame(schema=schema)
+        rows = acxiom_db.query(MoversReference).filter(MoversReference.dataset_id == ds.id).all()
+        if not rows:
+            return pl.DataFrame(schema=schema)
+        return pl.DataFrame(
+            [
+                {
+                    "std_first_name": r.std_first_name,
+                    "std_last_name": r.std_last_name,
+                    "old_std_address": r.old_std_address,
+                    "old_zip5": r.old_zip5,
+                    "new_address_line_1": r.new_address_line_1,
+                    "new_city": r.new_city,
+                    "new_state": r.new_state,
+                    "new_zip5": r.new_zip5,
+                    "new_zip4": r.new_zip4,
+                    "move_date": r.move_date,
+                }
+                for r in rows
+            ]
+        )
+    finally:
+        if should_close:
+            acxiom_db.close()
 
 
-def _load_active_suppression_map(db: Session) -> dict[str, str]:
-    active_lists = (
-        db.query(SuppressionList)
-        .filter(SuppressionList.status == SuppressionStatusEnum.ACTIVE)
-        .all()
+def _load_active_suppression_map(
+    db: Session,
+    product_code: str | None = None,
+    *,
+    suppress_existing_customers: bool = True,
+    suppress_prior_responders: bool = True,
+    job_suppression_list_id: int | None = None,
+    job_suppression_list_ids: list[int] | None = None,
+) -> dict[str, str]:
+    target_product = product_code.upper().strip() if product_code else None
+    allowed_types = [SuppressionListTypeEnum.DO_NOT_MAIL, SuppressionListTypeEnum.DECEASED]
+    if suppress_existing_customers:
+        allowed_types.append(SuppressionListTypeEnum.EXISTING_CUSTOMER)
+    if suppress_prior_responders:
+        allowed_types.append(SuppressionListTypeEnum.PRIOR_RESPONDER)
+
+    query = db.query(SuppressionList).filter(
+        SuppressionList.status == SuppressionStatusEnum.ACTIVE,
+        SuppressionList.list_type.in_(allowed_types),
     )
+    if target_product:
+        query = query.filter(
+            (SuppressionList.product_code.is_(None))
+            | (SuppressionList.product_code == target_product)
+        )
+    else:
+        query = query.filter(SuppressionList.product_code.is_(None))
+    active_lists = query.all()
+    extra_ids = list(job_suppression_list_ids or [])
+    if job_suppression_list_id is not None and job_suppression_list_id not in extra_ids:
+        extra_ids.append(job_suppression_list_id)
+    seen_ids = {sl.id for sl in active_lists}
+    for jid in extra_ids:
+        if jid not in seen_ids:
+            job_sl = db.query(SuppressionList).filter(SuppressionList.id == jid).first()
+            if job_sl is not None:
+                active_lists.append(job_sl)
+                seen_ids.add(job_sl.id)
     supp_map: dict[str, str] = {}
     for sl in active_lists:
         entries = db.query(SuppressionEntry).filter(SuppressionEntry.list_id == sl.id).all()
@@ -347,7 +382,14 @@ def execute_pipeline_for_run(
         db.commit()
         return run
 
-    rule_set = resolve_effective_rule_set(db, partner_id=run.partner_id, as_of_date=run.received_date)
+    rule_set = (
+        db.query(RuleSet)
+        .options(joinedload(RuleSet.tolerances))
+        .filter(RuleSet.id == run.rule_set_id)
+        .first()
+        if run.rule_set_id is not None
+        else resolve_effective_rule_set(db, partner_id=run.partner_id, as_of_date=run.received_date)
+    )
     cfg = rule_set.config if rule_set else DEFAULT_RULE_CONFIG
     tolerances = rule_set.tolerances if rule_set else []
 
@@ -462,7 +504,8 @@ def execute_pipeline_for_run(
 
     # Step 5: Deduplication
     in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-    df, dedupe_reasons = step_deduplicate(df)
+    dedupe_level = cfg.get("deduplication", {}).get("level", "household")
+    df, dedupe_reasons = step_deduplicate(df, level=dedupe_level)
     rej_cnt = sum(dedupe_reasons.values())
     if _record_step_metric(
         db,
@@ -481,7 +524,14 @@ def execute_pipeline_for_run(
 
     # Step 6: Suppression & State/Product Exclusions
     in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-    supp_map = _load_active_suppression_map(db)
+    supp_map = _load_active_suppression_map(
+        db,
+        product_code=run.product_code,
+        suppress_existing_customers=run.suppress_existing_customers,
+        suppress_prior_responders=run.suppress_prior_responders,
+        job_suppression_list_id=run.job_suppression_list_id,
+        job_suppression_list_ids=run.job_suppression_list_ids,
+    )
     excl_states = _load_excluded_states(db, run.product_code)
     df, supp_reasons = step_suppress(df, supp_map, excl_states)
     rej_cnt = sum(supp_reasons.values())
@@ -666,6 +716,11 @@ def create_run_from_bytes(
     raw_bytes: bytes,
     actor: User | None,
     storage: StorageBackend | None = None,
+    suppress_existing_customers: bool = True,
+    suppress_prior_responders: bool = True,
+    rule_set_id: int | None = None,
+    job_suppression_list_id: int | None = None,
+    job_suppression_list_ids: list[int] | None = None,
 ) -> Run:
     """Persist raw file untouched and create a Run record."""
     store = storage or get_storage_backend()
@@ -681,6 +736,11 @@ def create_run_from_bytes(
         sha256_checksum=checksum,
         raw_storage_key="pending",
         status=RunStatusEnum.QUEUED,
+        rule_set_id=rule_set_id,
+        suppress_existing_customers=suppress_existing_customers,
+        suppress_prior_responders=suppress_prior_responders,
+        job_suppression_list_id=job_suppression_list_id,
+        job_suppression_list_ids=job_suppression_list_ids or [],
         created_by_user_id=actor.id if actor else None,
     )
     db.add(run)
@@ -721,6 +781,40 @@ def handle_run_review(
         run.status = RunStatusEnum.REJECTED_BY_REVIEW
         run.review_comment = comment
         run.completed_at = datetime.now(timezone.utc)
+        partner = db.query(Partner).filter(Partner.id == run.partner_id).first()
+        metrics = (
+            db.query(RunStepMetric)
+            .filter(RunStepMetric.run_id == run.id)
+            .order_by(RunStepMetric.step_order.asc())
+            .all()
+        )
+        breakdown = [
+            {
+                "step_name": m.step_name,
+                "step_order": m.step_order,
+                "in_count": m.in_count,
+                "passed_count": m.passed_count,
+                "rejected_count": m.rejected_count,
+                "tolerance_status": m.tolerance_status.value,
+                "tolerance_detail": m.tolerance_detail,
+                "reason_counts": m.reason_counts,
+            }
+            for m in metrics
+        ]
+        dropped_total = sum(m.rejected_count for m in metrics)
+        email_sent = notify_dbm_and_partner(
+            partner_email=partner.contact_email if partner else None,
+            dbm_email=get_settings().dbm_team_email,
+            run_id=run.id,
+            partner_code=partner.code if partner else f"PARTNER_{run.partner_id}",
+            campaign_code=run.campaign_code,
+            status="REJECTED_BY_REVIEW",
+            total_in=run.total_in,
+            total_mailable=0,
+            total_rejected=dropped_total,
+            stage_breakdown=breakdown,
+            stop_reason=f"Rejected back to partner: {comment}",
+        )
         log_audit_event(
             db,
             actor=actor,
@@ -728,7 +822,11 @@ def handle_run_review(
             entity_type="run",
             entity_id=run.id,
             partner_id=run.partner_id,
-            new_value={"comment": comment},
+            new_value={
+                "comment": comment,
+                "partner_email": partner.contact_email if partner else None,
+                "partner_email_sent": email_sent,
+            },
         )
         db.commit()
         db.refresh(run)

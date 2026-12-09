@@ -15,6 +15,7 @@ from app.schemas.auth import (
     TokenResponse,
     UserCreate,
     UserResponse,
+    UserUpdate,
 )
 from app.services.audit_service import log_audit_event
 
@@ -102,6 +103,63 @@ def list_users(
 ) -> list[User]:
     """Admin-only: list all platform users."""
     return db.query(User).order_by(User.id).all()
+
+
+@router.patch("/users/{user_id}", response_model=UserResponse)
+def update_user(
+    user_id: int,
+    payload: UserUpdate,
+    db: Session = Depends(get_db),
+    admin_user: User = Depends(require_roles(RoleEnum.ADMIN)),
+) -> User:
+    """Admin-only: update a user's role, partner scope, or active/suspended status."""
+    target = db.query(User).filter(User.id == user_id).first()
+    if target is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+
+    if target.id == admin_user.id and payload.is_active is False:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Admin cannot suspend their own account",
+        )
+    if target.id == admin_user.id and payload.role is not None and payload.role != RoleEnum.ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Admin cannot demote their own account",
+        )
+
+    old_value = {
+        "full_name": target.full_name,
+        "role": target.role.value,
+        "partner_ids": target.partner_ids,
+        "is_active": target.is_active,
+    }
+    if payload.full_name is not None:
+        target.full_name = payload.full_name.strip()
+    if payload.role is not None:
+        target.role = payload.role
+    if payload.partner_ids is not None:
+        target.partner_ids = payload.partner_ids
+    if payload.is_active is not None:
+        target.is_active = payload.is_active
+
+    log_audit_event(
+        db,
+        actor=admin_user,
+        action="USER_UPDATED",
+        entity_type="user",
+        entity_id=target.id,
+        old_value=old_value,
+        new_value={
+            "full_name": target.full_name,
+            "role": target.role.value,
+            "partner_ids": target.partner_ids,
+            "is_active": target.is_active,
+        },
+    )
+    db.commit()
+    db.refresh(target)
+    return target
 
 
 @router.post(

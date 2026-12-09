@@ -255,6 +255,15 @@ def test_full_pipeline_end_to_end_and_lineage_masking(
         headers={"Authorization": f"Bearer {ro_token}"},
     )
     assert dl_mail.status_code == 200
+
+    dl_cert = client.get(
+        f"/api/v1/runs/{run['id']}/download/certificate",
+        headers={"Authorization": f"Bearer {ops_token}"},
+    )
+    assert dl_cert.status_code == 200
+    assert dl_cert.headers["content-type"] == "application/pdf"
+    assert dl_cert.content.startswith(b"%PDF-")
+    assert dl_mail.status_code == 200
     assert "J***" in dl_mail.text
     assert "JOHN" not in dl_mail.text
 

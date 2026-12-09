@@ -3,7 +3,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_roles
-from app.db.session import get_db
+from app.db.session import get_acxiom_db, get_db
 from app.models.reference import (
     AddressReference,
     MoversReference,
@@ -63,17 +63,18 @@ def upload_address_reference(
     name: str,
     rows: list[AddressReferenceItem],
     db: Session = Depends(get_db),
+    acxiom_db: Session = Depends(get_acxiom_db),
     current_user: User = Depends(require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS)),
 ) -> ReferenceDataset:
-    """Upload and activate a new versioned CASS/DPV address reference table."""
+    """Upload and activate a new versioned CASS/DPV address reference table in Acxiom RDS."""
     ds = _create_versioned_dataset(
-        db,
+        acxiom_db,
         dataset_type=ReferenceDatasetTypeEnum.ADDRESS_CASS,
         name=name,
         record_count=len(rows),
         user=current_user,
     )
-    db.add_all(
+    acxiom_db.add_all(
         [
             AddressReference(
                 dataset_id=ds.id,
@@ -88,6 +89,8 @@ def upload_address_reference(
             for r in rows
         ]
     )
+    acxiom_db.commit()
+    acxiom_db.refresh(ds)
     log_audit_event(
         db,
         actor=current_user,
@@ -97,7 +100,6 @@ def upload_address_reference(
         new_value={"version": ds.version, "record_count": ds.record_count},
     )
     db.commit()
-    db.refresh(ds)
     return ds
 
 
@@ -110,17 +112,18 @@ def upload_movers_reference(
     name: str,
     rows: list[MoversReferenceItem],
     db: Session = Depends(get_db),
+    acxiom_db: Session = Depends(get_acxiom_db),
     current_user: User = Depends(require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS)),
 ) -> ReferenceDataset:
-    """Upload and activate a new versioned NCOA movers reference table."""
+    """Upload and activate a new versioned NCOA movers reference table in Acxiom RDS."""
     ds = _create_versioned_dataset(
-        db,
+        acxiom_db,
         dataset_type=ReferenceDatasetTypeEnum.MOVERS_NCOA,
         name=name,
         record_count=len(rows),
         user=current_user,
     )
-    db.add_all(
+    acxiom_db.add_all(
         [
             MoversReference(
                 dataset_id=ds.id,
@@ -138,6 +141,8 @@ def upload_movers_reference(
             for r in rows
         ]
     )
+    acxiom_db.commit()
+    acxiom_db.refresh(ds)
     log_audit_event(
         db,
         actor=current_user,
@@ -147,16 +152,15 @@ def upload_movers_reference(
         new_value={"version": ds.version, "record_count": ds.record_count},
     )
     db.commit()
-    db.refresh(ds)
     return ds
 
 
 @router.get("/datasets", response_model=list[ReferenceDatasetResponse])
 def list_reference_datasets(
-    db: Session = Depends(get_db),
+    acxiom_db: Session = Depends(get_acxiom_db),
     _: User = Depends(
         require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST, RoleEnum.READ_ONLY)
     ),
 ) -> list[ReferenceDataset]:
-    """List all versioned CASS/NCOA reference datasets."""
-    return db.query(ReferenceDataset).order_by(ReferenceDataset.id.desc()).all()
+    """List all versioned CASS/NCOA reference datasets from Acxiom RDS."""
+    return acxiom_db.query(ReferenceDataset).order_by(ReferenceDataset.id.desc()).all()

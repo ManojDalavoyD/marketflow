@@ -37,7 +37,7 @@ class ReferenceDataset(Base):
         default=ReferenceDatasetStatusEnum.ACTIVE,
         index=True,
     )
-    uploaded_by_user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False)
+    uploaded_by_user_id: Mapped[int] = mapped_column(Integer, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

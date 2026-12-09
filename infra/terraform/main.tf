@@ -291,7 +291,8 @@ resource "aws_secretsmanager_secret_version" "app_secrets" {
   secret_string = jsonencode({
     JWT_SECRET_KEY     = random_password.jwt_secret.result
     PII_ENCRYPTION_KEY = replace(replace(random_id.fernet_seed.b64_std, "+", "-"), "/", "_")
-    DATABASE_URL       = "postgresql+psycopg://marketflow:${random_password.db_password.result}@${aws_db_instance.postgres.endpoint}/marketflow"
+    DATABASE_URL        = "postgresql+psycopg://marketflow:${random_password.db_password.result}@${aws_db_instance.postgres.endpoint}/marketflow"
+    ACXIOM_DATABASE_URL = "postgresql+psycopg://marketflow:${random_password.db_password.result}@${aws_db_instance.postgres.endpoint}/acxiom_vendor"
   })
 }
 
@@ -466,6 +467,7 @@ resource "aws_ecs_task_definition" "api" {
     ]
     secrets = [
       { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:DATABASE_URL::" },
+      { name = "ACXIOM_DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:ACXIOM_DATABASE_URL::" },
       { name = "JWT_SECRET_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:JWT_SECRET_KEY::" },
       { name = "PII_ENCRYPTION_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:PII_ENCRYPTION_KEY::" }
     ]
@@ -574,6 +576,7 @@ resource "aws_ecs_task_definition" "worker" {
     ]
     secrets = [
       { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:DATABASE_URL::" },
+      { name = "ACXIOM_DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:ACXIOM_DATABASE_URL::" },
       { name = "JWT_SECRET_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:JWT_SECRET_KEY::" },
       { name = "PII_ENCRYPTION_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:PII_ENCRYPTION_KEY::" }
     ]

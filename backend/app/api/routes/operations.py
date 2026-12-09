@@ -5,7 +5,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.api.deps import check_partner_access, require_roles
+from app.api.deps import check_partner_access, get_accessible_partner_ids, require_roles
 from app.db.session import get_db
 from app.models.ingestion import RunSchedule
 from app.models.user import RoleEnum, User
@@ -37,12 +37,13 @@ def deep_health_check(db: Session = Depends(get_db)) -> dict[str, str]:
 @router.get("/metrics")
 def metrics(
     db: Session = Depends(get_db),
-    _: User = Depends(
+    current_user: User = Depends(
         require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST, RoleEnum.READ_ONLY)
     ),
 ) -> dict[str, Any]:
-    """Return operational run and record throughput metrics."""
-    return get_operational_metrics(db)
+    """Return operational run and record throughput metrics scoped to caller's partner access."""
+    allowed = get_accessible_partner_ids(current_user)
+    return get_operational_metrics(db, allowed_partner_ids=allowed)
 
 
 @router.post("/poll-intake")

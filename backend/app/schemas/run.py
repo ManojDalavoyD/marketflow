@@ -41,6 +41,10 @@ class RunResponse(BaseModel):
     total_rejected: int
     rule_set_id: int | None
     layout_id: int | None
+    suppress_existing_customers: bool = True
+    suppress_prior_responders: bool = True
+    job_suppression_list_id: int | None = None
+    job_suppression_list_ids: list[int] = Field(default_factory=list)
     created_at: datetime
     completed_at: datetime | None
     step_metrics: list[RunStepMetricResponse] = Field(default_factory=list)
