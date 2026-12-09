@@ -4,7 +4,7 @@ from typing import Any
 
 import polars as pl
 from fastapi import HTTPException, status
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import get_settings
 from app.core.pii import encrypt_pii, format_pii_record
@@ -18,6 +18,7 @@ from app.models.reference import (
     ReferenceDatasetStatusEnum,
     ReferenceDatasetTypeEnum,
 )
+from app.models.rules import RuleSet
 from app.models.run import (
     RecordLineage,
     Run,
@@ -152,6 +153,7 @@ def _load_active_suppression_map(
     *,
     suppress_existing_customers: bool = True,
     suppress_prior_responders: bool = True,
+    job_suppression_list_id: int | None = None,
 ) -> dict[str, str]:
     target_product = product_code.upper().strip() if product_code else None
     allowed_types = [SuppressionListTypeEnum.DO_NOT_MAIL, SuppressionListTypeEnum.DECEASED]
@@ -172,6 +174,10 @@ def _load_active_suppression_map(
     else:
         query = query.filter(SuppressionList.product_code.is_(None))
     active_lists = query.all()
+    if job_suppression_list_id is not None and all(sl.id != job_suppression_list_id for sl in active_lists):
+        job_sl = db.query(SuppressionList).filter(SuppressionList.id == job_suppression_list_id).first()
+        if job_sl is not None:
+            active_lists.append(job_sl)
     supp_map: dict[str, str] = {}
     for sl in active_lists:
         entries = db.query(SuppressionEntry).filter(SuppressionEntry.list_id == sl.id).all()
@@ -368,7 +374,14 @@ def execute_pipeline_for_run(
         db.commit()
         return run
 
-    rule_set = resolve_effective_rule_set(db, partner_id=run.partner_id, as_of_date=run.received_date)
+    rule_set = (
+        db.query(RuleSet)
+        .options(joinedload(RuleSet.tolerances))
+        .filter(RuleSet.id == run.rule_set_id)
+        .first()
+        if run.rule_set_id is not None
+        else resolve_effective_rule_set(db, partner_id=run.partner_id, as_of_date=run.received_date)
+    )
     cfg = rule_set.config if rule_set else DEFAULT_RULE_CONFIG
     tolerances = rule_set.tolerances if rule_set else []
 
@@ -507,6 +520,7 @@ def execute_pipeline_for_run(
         product_code=run.product_code,
         suppress_existing_customers=run.suppress_existing_customers,
         suppress_prior_responders=run.suppress_prior_responders,
+        job_suppression_list_id=run.job_suppression_list_id,
     )
     excl_states = _load_excluded_states(db, run.product_code)
     df, supp_reasons = step_suppress(df, supp_map, excl_states)
@@ -694,6 +708,8 @@ def create_run_from_bytes(
     storage: StorageBackend | None = None,
     suppress_existing_customers: bool = True,
     suppress_prior_responders: bool = True,
+    rule_set_id: int | None = None,
+    job_suppression_list_id: int | None = None,
 ) -> Run:
     """Persist raw file untouched and create a Run record."""
     store = storage or get_storage_backend()
@@ -709,8 +725,10 @@ def create_run_from_bytes(
         sha256_checksum=checksum,
         raw_storage_key="pending",
         status=RunStatusEnum.QUEUED,
+        rule_set_id=rule_set_id,
         suppress_existing_customers=suppress_existing_customers,
         suppress_prior_responders=suppress_prior_responders,
+        job_suppression_list_id=job_suppression_list_id,
         created_by_user_id=actor.id if actor else None,
     )
     db.add(run)
