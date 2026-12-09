@@ -41,6 +41,13 @@ def init_db() -> None:
         if "product_code" not in cols:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE suppression_lists ADD COLUMN product_code VARCHAR(64)"))
+    if "runs" in inspector.get_table_names():
+        run_cols = {c["name"] for c in inspector.get_columns("runs")}
+        with engine.begin() as conn:
+            if "suppress_existing_customers" not in run_cols:
+                conn.execute(text("ALTER TABLE runs ADD COLUMN suppress_existing_customers BOOLEAN NOT NULL DEFAULT TRUE"))
+            if "suppress_prior_responders" not in run_cols:
+                conn.execute(text("ALTER TABLE runs ADD COLUMN suppress_prior_responders BOOLEAN NOT NULL DEFAULT TRUE"))
 
 
 def seed_initial_data() -> None:

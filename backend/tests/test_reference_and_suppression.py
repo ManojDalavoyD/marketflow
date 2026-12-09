@@ -233,6 +233,13 @@ def test_product_scoped_suppression_allows_cross_sell(db_session: Session) -> No
     assert "JANE|DOE|99 ELM ST|60601" in whole_life_map
     assert "ELENA|REYES|4200 SUNSET BLVD STE 300|90028" not in whole_life_map
 
+    # Job-level toggle off for existing customers still keeps global DO_NOT_MAIL active
+    no_existing_map = _load_active_suppression_map(
+        db_session, product_code="TERM_LIFE", suppress_existing_customers=False
+    )
+    assert "JANE|DOE|99 ELM ST|60601" in no_existing_map
+    assert "ELENA|REYES|4200 SUNSET BLVD STE 300|90028" not in no_existing_map
+
 
 def test_bulk_suppression_csv_upload_endpoint(
     client: TestClient,

@@ -61,6 +61,8 @@ class Run(Base):
     layout_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("partner_layouts.id"), nullable=True
     )
+    suppress_existing_customers: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    suppress_prior_responders: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
 
     status: Mapped[RunStatusEnum] = mapped_column(
         Enum(RunStatusEnum, name="run_status_enum"),
