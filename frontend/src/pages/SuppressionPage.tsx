@@ -59,15 +59,19 @@ export function SuppressionPage() {
     }
   }
 
+  const requiresProductScope = listType === 'EXISTING_CUSTOMER' || listType === 'PRIOR_RESPONDER'
+
   async function addSuppressionList(e: FormEvent) {
     e.preventDefault()
     try {
+      const effectiveProduct =
+        requiresProductScope && listProductCode.trim() ? listProductCode.trim().toUpperCase() : null
       if (suppFile) {
         const fd = new FormData()
         fd.append('list_type', listType)
         fd.append('name', listName)
-        if (listProductCode.trim()) {
-          fd.append('product_code', listProductCode.trim().toUpperCase())
+        if (effectiveProduct) {
+          fd.append('product_code', effectiveProduct)
         }
         fd.append('file', suppFile)
         await apiRequest('/api/v1/suppression/lists/upload', {
@@ -89,7 +93,7 @@ export function SuppressionPage() {
           body: JSON.stringify({
             list_type: listType,
             name: listName,
-            product_code: listProductCode.trim() ? listProductCode.trim().toUpperCase() : null,
+            product_code: effectiveProduct,
             entries,
           }),
         })
@@ -120,12 +124,14 @@ export function SuppressionPage() {
               <option value="PRIOR_RESPONDER">PRIOR_RESPONDER</option>
             </Select>
             <Input label="List Name" value={listName} onChange={(e) => setListName(e.target.value)} required />
-            <Input
-              label="Product Scope (optional, blank = All Products)"
-              placeholder="e.g. TERM_LIFE"
-              value={listProductCode}
-              onChange={(e) => setListProductCode(e.target.value)}
-            />
+            {requiresProductScope && (
+              <Input
+                label="Product Scope (optional, blank = All Products)"
+                placeholder="e.g. TERM_LIFE"
+                value={listProductCode}
+                onChange={(e) => setListProductCode(e.target.value)}
+              />
+            )}
             <FileDropzone file={suppFile} onFileSelect={setSuppFile} />
             {!suppFile && (
               <Input

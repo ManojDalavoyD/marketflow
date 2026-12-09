@@ -29,6 +29,7 @@ from app.models.suppression import (
     StateProductExclusion,
     SuppressionEntry,
     SuppressionList,
+    SuppressionListTypeEnum,
     SuppressionStatusEnum,
 )
 from app.models.user import User
@@ -145,9 +146,24 @@ def _load_active_movers_ref_df(db: Session) -> pl.DataFrame:
     )
 
 
-def _load_active_suppression_map(db: Session, product_code: str | None = None) -> dict[str, str]:
+def _load_active_suppression_map(
+    db: Session,
+    product_code: str | None = None,
+    *,
+    suppress_existing_customers: bool = True,
+    suppress_prior_responders: bool = True,
+) -> dict[str, str]:
     target_product = product_code.upper().strip() if product_code else None
-    query = db.query(SuppressionList).filter(SuppressionList.status == SuppressionStatusEnum.ACTIVE)
+    allowed_types = [SuppressionListTypeEnum.DO_NOT_MAIL, SuppressionListTypeEnum.DECEASED]
+    if suppress_existing_customers:
+        allowed_types.append(SuppressionListTypeEnum.EXISTING_CUSTOMER)
+    if suppress_prior_responders:
+        allowed_types.append(SuppressionListTypeEnum.PRIOR_RESPONDER)
+
+    query = db.query(SuppressionList).filter(
+        SuppressionList.status == SuppressionStatusEnum.ACTIVE,
+        SuppressionList.list_type.in_(allowed_types),
+    )
     if target_product:
         query = query.filter(
             (SuppressionList.product_code.is_(None))
@@ -486,7 +502,12 @@ def execute_pipeline_for_run(
 
     # Step 6: Suppression & State/Product Exclusions
     in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-    supp_map = _load_active_suppression_map(db, product_code=run.product_code)
+    supp_map = _load_active_suppression_map(
+        db,
+        product_code=run.product_code,
+        suppress_existing_customers=run.suppress_existing_customers,
+        suppress_prior_responders=run.suppress_prior_responders,
+    )
     excl_states = _load_excluded_states(db, run.product_code)
     df, supp_reasons = step_suppress(df, supp_map, excl_states)
     rej_cnt = sum(supp_reasons.values())
@@ -671,6 +692,8 @@ def create_run_from_bytes(
     raw_bytes: bytes,
     actor: User | None,
     storage: StorageBackend | None = None,
+    suppress_existing_customers: bool = True,
+    suppress_prior_responders: bool = True,
 ) -> Run:
     """Persist raw file untouched and create a Run record."""
     store = storage or get_storage_backend()
@@ -686,6 +709,8 @@ def create_run_from_bytes(
         sha256_checksum=checksum,
         raw_storage_key="pending",
         status=RunStatusEnum.QUEUED,
+        suppress_existing_customers=suppress_existing_customers,
+        suppress_prior_responders=suppress_prior_responders,
         created_by_user_id=actor.id if actor else None,
     )
     db.add(run)

@@ -22,6 +22,8 @@ export function UploadPage() {
   const [campaignCode, setCampaignCode] = useState('CAMP2026_Q4')
   const [productCode, setProductCode] = useState('TERM_LIFE_A')
   const [receivedDate, setReceivedDate] = useState(new Date().toISOString().slice(0, 10))
+  const [suppressExisting, setSuppressExisting] = useState(true)
+  const [suppressPrior, setSuppressPrior] = useState(true)
   const [file, setFile] = useState<File | null>(null)
   const [uploading, setUploading] = useState(false)
 
@@ -69,6 +71,8 @@ export function UploadPage() {
       fd.append('campaign_code', campaignCode)
       fd.append('product_code', productCode)
       fd.append('received_date', receivedDate)
+      fd.append('suppress_existing_customers', String(suppressExisting))
+      fd.append('suppress_prior_responders', String(suppressPrior))
       fd.append('file', file)
       const run = await apiRequest<{ id: number; status: string }>('/api/v1/runs/upload', {
         method: 'POST',
@@ -128,6 +132,38 @@ export function UploadPage() {
             <Input label="Campaign Code" value={campaignCode} onChange={(e) => setCampaignCode(e.target.value)} required />
             <Input label="Product Code" value={productCode} onChange={(e) => setProductCode(e.target.value)} required />
             <Input label="Received Date" type="date" value={receivedDate} onChange={(e) => setReceivedDate(e.target.value)} required />
+            <div
+              style={{
+                padding: 12,
+                borderRadius: 8,
+                border: '1px solid var(--color-border)',
+                backgroundColor: 'var(--color-bg)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div style={{ fontSize: 13, fontWeight: 600 }}>Job Suppression Settings</div>
+              <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+                Global Compliance (DO_NOT_MAIL &amp; DECEASED): <strong>Always Active</strong>
+              </div>
+              <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={suppressExisting}
+                  onChange={(e) => setSuppressExisting(e.target.checked)}
+                />
+                Apply Existing Customer suppression (product-scoped)
+              </label>
+              <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={suppressPrior}
+                  onChange={(e) => setSuppressPrior(e.target.checked)}
+                />
+                Apply Prior Responder suppression (product-scoped)
+              </label>
+            </div>
             <FileDropzone file={file} onFileSelect={setFile} />
             <Button type="submit" loading={uploading}>
               Run MarketFlow Pipeline

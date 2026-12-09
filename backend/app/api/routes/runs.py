@@ -24,6 +24,8 @@ async def upload_and_run(
     campaign_code: str = Form(...),
     product_code: str = Form("DEFAULT"),
     received_date: date = Form(...),
+    suppress_existing_customers: bool = Form(True),
+    suppress_prior_responders: bool = Form(True),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
     current_user: User = Depends(
@@ -46,6 +48,8 @@ async def upload_and_run(
         received_date=received_date,
         raw_bytes=raw_bytes,
         actor=current_user,
+        suppress_existing_customers=suppress_existing_customers,
+        suppress_prior_responders=suppress_prior_responders,
     )
     return execute_pipeline_for_run(db, run=run, actor=current_user)
 
