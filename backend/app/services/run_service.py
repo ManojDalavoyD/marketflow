@@ -343,10 +343,6 @@ def execute_pipeline_for_run(
     partner = db.query(Partner).filter(Partner.id == run.partner_id).first()
     layout = (
         db.query(PartnerLayout)
-        .filter(PartnerLayout.id == run.layout_id, PartnerLayout.partner_id == run.partner_id)
-        .first()
-        if run.layout_id is not None
-        else db.query(PartnerLayout)
         .filter(PartnerLayout.partner_id == run.partner_id, PartnerLayout.is_active.is_(True))
         .first()
     )

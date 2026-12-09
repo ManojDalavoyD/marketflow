@@ -23,67 +23,7 @@ export function UploadPage() {
   const [productCode, setProductCode] = useState('TERM_LIFE_A')
   const [receivedDate, setReceivedDate] = useState(new Date().toISOString().slice(0, 10))
   const [file, setFile] = useState<File | null>(null)
-  const [csvHeaders, setCsvHeaders] = useState<string[]>([])
-  const [jobColMap, setJobColMap] = useState<Record<string, string>>({})
-  const [useCustomMap, setUseCustomMap] = useState(false)
   const [uploading, setUploading] = useState(false)
-
-  const CANONICAL_FIELDS = [
-    { value: '', label: '— Ignore —' },
-    { value: 'external_customer_id', label: 'Customer ID' },
-    { value: 'first_name', label: 'First Name *' },
-    { value: 'last_name', label: 'Last Name *' },
-    { value: 'address_line_1', label: 'Address Line 1 *' },
-    { value: 'city', label: 'City' },
-    { value: 'state', label: 'State' },
-    { value: 'zip', label: 'ZIP Code' },
-    { value: 'dob', label: 'Date of Birth' },
-  ]
-
-  function guessCanonicalField(header: string, activeMap: Record<string, string>): string {
-    if (activeMap[header]) return activeMap[header]
-    const h = header.trim().toLowerCase().replace(/[^a-z0-9]/g, '')
-    if (['id', 'customerid', 'externalcustomerid', 'custid'].includes(h)) return 'external_customer_id'
-    if (['fname', 'firstname', 'first', 'givenname'].includes(h)) return 'first_name'
-    if (['lname', 'lastname', 'last', 'surname', 'familyname'].includes(h)) return 'last_name'
-    if (['addr1', 'address', 'addressline1', 'street', 'streetaddress'].includes(h)) return 'address_line_1'
-    if (['city', 'town'].includes(h)) return 'city'
-    if (['st', 'state', 'statecode'].includes(h)) return 'state'
-    if (['zip', 'zipcode', 'zip5', 'postal', 'postalcode'].includes(h)) return 'zip'
-    if (['dob', 'dateofbirth', 'birthdate'].includes(h)) return 'dob'
-    return ''
-  }
-
-  async function handleFileSelect(selected: File | null) {
-    setFile(selected)
-    if (!selected || !selected.name.toLowerCase().endsWith('.csv')) {
-      setCsvHeaders([])
-      setUseCustomMap(false)
-      return
-    }
-    try {
-      const slice = await selected.slice(0, 8192).text()
-      const firstLine = slice.split(/\r?\n/)[0] || ''
-      const headers = firstLine
-        .split(',')
-        .map((c) => c.replace(/^"|"$/g, '').trim())
-        .filter(Boolean)
-      setCsvHeaders(headers)
-      const activeLayout = layouts.find((l) => l.is_active)
-      const activeMap = activeLayout?.column_map || {}
-      const nextMap: Record<string, string> = {}
-      let differs = !activeLayout
-      for (const h of headers) {
-        const mapped = guessCanonicalField(h, activeMap)
-        if (mapped) nextMap[h] = mapped
-        if (!activeMap[h]) differs = true
-      }
-      setJobColMap(nextMap)
-      setUseCustomMap(differs)
-    } catch {
-      setCsvHeaders([])
-    }
-  }
 
   // Quick Layout Mapper state
   const [layoutName, setLayoutName] = useState('Standard Partner CSV')
@@ -129,12 +69,6 @@ export function UploadPage() {
       fd.append('campaign_code', campaignCode)
       fd.append('product_code', productCode)
       fd.append('received_date', receivedDate)
-      if (useCustomMap && Object.keys(jobColMap).length > 0) {
-        const cleanMap = Object.fromEntries(
-          Object.entries(jobColMap).filter(([, target]) => Boolean(target)),
-        )
-        fd.append('column_map_json', JSON.stringify(cleanMap))
-      }
       fd.append('file', file)
       const run = await apiRequest<{ id: number; status: string }>('/api/v1/runs/upload', {
         method: 'POST',
@@ -194,57 +128,7 @@ export function UploadPage() {
             <Input label="Campaign Code" value={campaignCode} onChange={(e) => setCampaignCode(e.target.value)} required />
             <Input label="Product Code" value={productCode} onChange={(e) => setProductCode(e.target.value)} required />
             <Input label="Received Date" type="date" value={receivedDate} onChange={(e) => setReceivedDate(e.target.value)} required />
-            <FileDropzone file={file} onFileSelect={handleFileSelect} />
-            {csvHeaders.length > 0 && (
-              <div
-                style={{
-                  padding: 12,
-                  borderRadius: 8,
-                  border: '1px solid var(--color-border)',
-                  backgroundColor: 'var(--color-bg)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <span style={{ fontSize: 13, fontWeight: 600 }}>
-                    Detected CSV Columns ({csvHeaders.length})
-                  </span>
-                  <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={useCustomMap}
-                      onChange={(e) => setUseCustomMap(e.target.checked)}
-                    />
-                    Override column mapping for this job
-                  </label>
-                </div>
-                {useCustomMap && (
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
-                    {csvHeaders.map((h) => (
-                      <div key={h} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, alignItems: 'center' }}>
-                        <span style={{ fontSize: 12, fontWeight: 500 }}>{h}</span>
-                        <select
-                          className="mf-input"
-                          style={{ height: 32, padding: '4px 8px', fontSize: 12 }}
-                          value={jobColMap[h] || ''}
-                          onChange={(e) =>
-                            setJobColMap((prev) => ({ ...prev, [h]: e.target.value }))
-                          }
-                        >
-                          {CANONICAL_FIELDS.map((f) => (
-                            <option key={f.value} value={f.value}>
-                              {f.label}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
+            <FileDropzone file={file} onFileSelect={setFile} />
             <Button type="submit" loading={uploading}>
               Run MarketFlow Pipeline
             </Button>
