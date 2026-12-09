@@ -50,7 +50,9 @@ export function DashboardPage() {
   const totalIn = runs.reduce((acc, r) => acc + r.total_in, 0)
   const totalMailable = runs.reduce((acc, r) => acc + r.total_mailable, 0)
   const totalRejected = runs.reduce((acc, r) => acc + r.total_rejected, 0)
+  const completedJobs = runs.filter((r) => r.status === 'COMPLETED').length
   const needsReview = runs.filter((r) => r.status === 'NEEDS_REVIEW').length
+  const activeCampaigns = new Set(runs.map((r) => r.campaign_code)).size
 
   const filteredRuns =
     statusFilter === 'ALL' ? runs : runs.filter((r) => r.status === statusFilter)
@@ -88,10 +90,10 @@ export function DashboardPage() {
           gap: 16,
         }}
       >
-        <StatCard label="Total Records In" value={totalIn.toLocaleString()} subtext={`Across ${runs.length} runs`} />
-        <StatCard label="Mailable Records" value={totalMailable.toLocaleString()} accent="success" subtext="Passed CASS, NCOA & Suppression" />
-        <StatCard label="Rejected / Suppressed" value={totalRejected.toLocaleString()} accent="danger" subtext="Tagged with reason codes" />
-        <StatCard label="Needs Review" value={needsReview} accent={needsReview > 0 ? 'warning' : 'primary'} subtext="Tolerance stop breaches" />
+        <StatCard label="Total Jobs (CSVs)" value={runs.length} subtext={`${completedJobs} completed · ${activeCampaigns} campaigns`} />
+        <StatCard label="Accepted (Mailable)" value={totalMailable.toLocaleString()} accent="success" subtext={`Out of ${totalIn.toLocaleString()} records in`} />
+        <StatCard label="Rejected / Filtered" value={totalRejected.toLocaleString()} accent="danger" subtext="Tagged with stage & reason" />
+        <StatCard label="Paused (Needs Review)" value={needsReview} accent={needsReview > 0 ? 'warning' : 'primary'} subtext="Threshold stop breaches" />
       </div>
 
       {/* Partner Error-Rate Trends (MF-34) */}
@@ -126,9 +128,9 @@ export function DashboardPage() {
         )}
       </Card>
 
-      {/* Runs Table (MF-33) */}
+      {/* Jobs Table (1 CSV = 1 Job) */}
       <Card
-        title="Pipeline Runs"
+        title="Campaign Filtering Jobs (1 CSV = 1 Job)"
         action={
           <div style={{ width: 200 }}>
             <Select label="" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
@@ -142,21 +144,22 @@ export function DashboardPage() {
         }
       >
         {loading ? (
-          <div style={{ padding: 24, color: 'var(--color-text-secondary)' }}>Loading runs...</div>
+          <div style={{ padding: 24, color: 'var(--color-text-secondary)' }}>Loading jobs...</div>
         ) : filteredRuns.length === 0 ? (
-          <EmptyState title="No runs found" description="Upload a partner CSV/Excel file or trigger automated S3 intake." />
+          <EmptyState title="No jobs found" description="Upload a partner CSV/Excel file to start a new filtering job." />
         ) : (
           <div className="mf-table-wrap">
             <table className="mf-table">
               <thead>
                 <tr>
-                  <th>Run ID</th>
+                  <th>Job #</th>
+                  <th>CSV File</th>
                   <th>Partner</th>
                   <th>Campaign</th>
-                  <th>File</th>
+                  <th>Stage</th>
                   <th>Status</th>
                   <th>In</th>
-                  <th>Mailable</th>
+                  <th>Accepted</th>
                   <th>Rejected</th>
                   <th>Action</th>
                 </tr>
@@ -164,17 +167,18 @@ export function DashboardPage() {
               <tbody>
                 {filteredRuns.map((r) => (
                   <tr key={r.id}>
-                    <td style={{ fontWeight: 600 }}>#{r.id}</td>
+                    <td style={{ fontWeight: 600 }}>Job #{r.id}</td>
+                    <td style={{ fontWeight: 500 }}>{r.file_name}</td>
                     <td>{partnerMap[r.partner_id] || `Partner #${r.partner_id}`}</td>
                     <td>{r.campaign_code}</td>
-                    <td>{r.file_name}</td>
+                    <td style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>{r.current_step}</td>
                     <td><StatusBadge status={r.status} /></td>
                     <td>{r.total_in.toLocaleString()}</td>
                     <td style={{ color: 'var(--color-success)', fontWeight: 600 }}>{r.total_mailable.toLocaleString()}</td>
                     <td style={{ color: 'var(--color-danger)', fontWeight: 600 }}>{r.total_rejected.toLocaleString()}</td>
                     <td>
-                      <Link to={`/runs/${r.id}`} style={{ color: 'var(--color-primary)', fontWeight: 500, textDecoration: 'none' }}>
-                        View Waterfall
+                      <Link to={`/runs/${r.id}`} style={{ color: 'var(--color-primary)', fontWeight: 600, textDecoration: 'none' }}>
+                        Open Job →
                       </Link>
                     </td>
                   </tr>

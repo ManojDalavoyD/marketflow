@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { Download } from 'lucide-react'
 import { apiRequest, downloadFile } from '../api/client'
-import { Button, Card, Modal, StatCard, StatusBadge, useToast } from '../components/ui'
+import { Button, Card, EmptyState, Modal, StatCard, StatusBadge, useToast } from '../components/ui'
+import { useAuth } from '../context/AuthContext'
 
 interface StepMetric {
   step_name: string
@@ -34,16 +35,69 @@ interface RunDetail {
   step_metrics: StepMetric[]
 }
 
+interface JobRecord {
+  id: number
+  source_row_id: number
+  external_customer_id: string | null
+  first_name: string | null
+  last_name: string | null
+  address_line_1: string | null
+  city: string | null
+  state: string | null
+  zip5: string | null
+  zip4: string | null
+  dpv_status: string | null
+  ncoa_updated: boolean
+  final_status: string
+  reason_code: string | null
+  propensity_score: number | null
+  decile: number | null
+  key_code: string | null
+  step_trail: Array<{ step: string; status: string; detail?: string }>
+}
+
+interface AiPrediction {
+  source_row_id: number
+  conversion_probability: number
+  likely_to_convert: boolean
+  conversion_tier: string
+  ai_rationale: string
+}
+
+const STAGE_LABELS: Record<string, string> = {
+  intake: '1. Intake & Mapping',
+  validation: '2. Data Validation',
+  postal_cass: '3. CASS & DPV',
+  postal_ncoa: '4. NCOA Movers',
+  deduplication: '5. Deduplication',
+  suppression: '6. Suppression',
+  selection: '7. Selection & AI',
+}
+
 export function RunDetailPage() {
   const { id } = useParams()
+  const { user } = useAuth()
   const { notify } = useToast()
   const [run, setRun] = useState<RunDetail | null>(null)
+  const [records, setRecords] = useState<JobRecord[]>([])
+  const [aiMap, setAiMap] = useState<Record<number, AiPrediction>>({})
+  const [recordTab, setRecordTab] = useState<'ALL' | 'MAILABLE' | 'REJECTED' | 'AI'>('ALL')
   const [reviewAction, setReviewAction] = useState<'approve' | 'reject' | null>(null)
   const [comment, setComment] = useState('')
 
   function loadRun() {
     if (!id) return
     apiRequest<RunDetail>(`/api/v1/runs/${id}`).then(setRun)
+    apiRequest<JobRecord[]>(`/api/v1/lineage?run_id=${id}&limit=200`)
+      .then(setRecords)
+      .catch(() => setRecords([]))
+    apiRequest<{ record_predictions: AiPrediction[] }>(`/api/v1/dbm/reports/${id}?limit=200`)
+      .then((rep) => {
+        const m: Record<number, AiPrediction> = {}
+        for (const p of rep.record_predictions || []) m[p.source_row_id] = p
+        setAiMap(m)
+      })
+      .catch(() => setAiMap({}))
   }
 
   useEffect(loadRun, [id])
@@ -69,23 +123,29 @@ export function RunDetailPage() {
     }
   }
 
-  if (!run) return <div style={{ color: 'var(--color-text-secondary)' }}>Loading run waterfall...</div>
+  if (!run) return <div style={{ color: 'var(--color-text-secondary)' }}>Loading job details...</div>
+
+  const visibleRecords = records.filter((r) => {
+    if (recordTab === 'MAILABLE') return r.final_status === 'MAILABLE'
+    if (recordTab === 'REJECTED') return r.final_status !== 'MAILABLE'
+    return true
+  })
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
         <div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <h1>Run #{run.id} — {run.file_name}</h1>
+            <h1>Job #{run.id} — {run.file_name}</h1>
             <StatusBadge status={run.status} />
           </div>
           <p style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginTop: 4 }}>
-            Campaign: {run.campaign_code} · Product: {run.product_code} · SHA-256: {run.sha256_checksum.slice(0, 16)}...
+            Campaign: {run.campaign_code} · Product: {run.product_code} · Received: {run.received_date}
           </p>
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          {run.status === 'NEEDS_REVIEW' && (
+          {run.status === 'NEEDS_REVIEW' && user?.role !== 'Read-only' && (
             <>
               <Button onClick={() => setReviewAction('approve')}>Request Override Approval</Button>
               <Button variant="danger" onClick={() => setReviewAction('reject')}>
@@ -97,15 +157,15 @@ export function RunDetailPage() {
             <>
               <Button
                 variant="secondary"
-                onClick={() => downloadFile(`/api/v1/runs/${run.id}/download/mail`, `run_${run.id}_mail.csv`)}
+                onClick={() => downloadFile(`/api/v1/runs/${run.id}/download/mail`, `job_${run.id}_accepted.csv`)}
               >
-                <Download size={15} /> Final Mail File
+                <Download size={15} /> Accepted Mail File
               </Button>
               <Button
                 variant="secondary"
-                onClick={() => downloadFile(`/api/v1/runs/${run.id}/download/rejects`, `run_${run.id}_rejects.csv`)}
+                onClick={() => downloadFile(`/api/v1/runs/${run.id}/download/rejects`, `job_${run.id}_rejects.csv`)}
               >
-                <Download size={15} /> Rejects File
+                <Download size={15} /> Rejects With Reasons
               </Button>
             </>
           )}
@@ -123,62 +183,169 @@ export function RunDetailPage() {
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16 }}>
         <StatCard label="Records In" value={run.total_in.toLocaleString()} />
-        <StatCard label="Final Mailable" value={run.total_mailable.toLocaleString()} accent="success" />
-        <StatCard label="Total Dropped" value={run.total_rejected.toLocaleString()} accent="danger" />
-        <StatCard label="Current Step" value={run.current_step} />
+        <StatCard label="Accepted (Mailable)" value={run.total_mailable.toLocaleString()} accent="success" />
+        <StatCard label="Rejected / Dropped" value={run.total_rejected.toLocaleString()} accent="danger" />
+        <StatCard label="Stage Reached" value={STAGE_LABELS[run.current_step] || run.current_step} />
       </div>
 
-      <Card title="Step-by-Step Waterfall & Tolerance Report">
-        <div className="mf-table-wrap">
-          <table className="mf-table">
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Step</th>
-                <th>In</th>
-                <th>Passed</th>
-                <th>Changed</th>
-                <th>Rejected</th>
-                <th>Tolerance</th>
-                <th>Reason Codes</th>
-              </tr>
-            </thead>
-            <tbody>
-              {run.step_metrics.map((m) => (
-                <tr key={m.step_order}>
-                  <td>{m.step_order}</td>
-                  <td style={{ fontWeight: 600 }}>{m.step_name}</td>
-                  <td>{m.in_count.toLocaleString()}</td>
-                  <td>{m.passed_count.toLocaleString()}</td>
-                  <td>{m.changed_count.toLocaleString()}</td>
-                  <td style={{ color: m.rejected_count > 0 ? 'var(--color-danger)' : undefined }}>
-                    {m.rejected_count.toLocaleString()}
-                  </td>
-                  <td>
-                    <StatusBadge status={m.tolerance_status} />
-                    {m.tolerance_detail && (
-                      <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginTop: 4 }}>
-                        {m.tolerance_detail}
-                      </div>
-                    )}
-                  </td>
-                  <td style={{ fontSize: 12 }}>
-                    {Object.entries(m.reason_counts).length === 0
-                      ? '—'
-                      : Object.entries(m.reason_counts)
-                          .map(([k, v]) => `${k}: ${v}`)
-                          .join(', ')}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      {/* Visual 7-Stage Mapping Cards */}
+      <Card title="Pipeline Stage Mapping Cards (Intake → Final Output)">
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
+          {run.step_metrics.map((m) => {
+            const reasons = Object.entries(m.reason_counts || {})
+            return (
+              <div
+                key={m.step_order}
+                style={{
+                  padding: 14,
+                  borderRadius: 'var(--radius-md)',
+                  border:
+                    m.tolerance_status === 'STOP'
+                      ? '1.5px solid var(--color-danger)'
+                      : m.tolerance_status === 'WARNING'
+                        ? '1.5px solid var(--color-warning)'
+                        : '1px solid var(--color-border)',
+                  backgroundColor: 'var(--color-bg)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                  <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--color-navy)' }}>
+                    {STAGE_LABELS[m.step_name] || m.step_name}
+                  </span>
+                  <StatusBadge status={m.tolerance_status} />
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+                  <span>In: <strong>{m.in_count}</strong></span>
+                  <span style={{ color: 'var(--color-success)' }}>Pass: <strong>{m.passed_count}</strong></span>
+                  <span style={{ color: m.rejected_count > 0 ? 'var(--color-danger)' : 'var(--color-text-secondary)' }}>
+                    Drop: <strong>{m.rejected_count}</strong>
+                  </span>
+                </div>
+                {m.changed_count > 0 && (
+                  <div style={{ fontSize: 11, color: 'var(--color-primary)' }}>
+                    Standardized / Updated: {m.changed_count}
+                  </div>
+                )}
+                {reasons.length > 0 && (
+                  <div style={{ fontSize: 11, color: 'var(--color-danger)', borderTop: '1px solid var(--color-border)', paddingTop: 6 }}>
+                    {reasons.map(([k, v]) => `${k}: ${v}`).join(' · ')}
+                  </div>
+                )}
+              </div>
+            )
+          })}
         </div>
+      </Card>
+
+      {/* Inside-the-Job Customer Records, Rejections & AI Forecast */}
+      <Card
+        title={`Inside Job #${run.id} — Customer Records, Rejections & AI Forecast`}
+        action={
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {(['ALL', 'MAILABLE', 'REJECTED', 'AI'] as const).map((tab) => (
+              <Button
+                key={tab}
+                size="sm"
+                variant={recordTab === tab ? 'primary' : 'secondary'}
+                onClick={() => setRecordTab(tab)}
+              >
+                {tab === 'ALL' && `All (${records.length})`}
+                {tab === 'MAILABLE' && `Accepted (${records.filter((r) => r.final_status === 'MAILABLE').length})`}
+                {tab === 'REJECTED' && `Rejected (${records.filter((r) => r.final_status !== 'MAILABLE').length})`}
+                {tab === 'AI' && 'AI Conversion Forecast'}
+              </Button>
+            ))}
+          </div>
+        }
+      >
+        {visibleRecords.length === 0 ? (
+          <EmptyState
+            title="No customer records stored for this view"
+            description="Records appear here once the job completes filtering (or switch tabs above)."
+          />
+        ) : (
+          <div className="mf-table-wrap">
+            <table className="mf-table">
+              <thead>
+                <tr>
+                  <th>Row</th>
+                  <th>Customer</th>
+                  <th>Address &amp; Postal</th>
+                  <th>Status</th>
+                  <th>Why Removed / Outcome</th>
+                  {recordTab === 'AI' ? (
+                    <>
+                      <th>Likely to Convert</th>
+                      <th>Prob %</th>
+                      <th>AI Rationale</th>
+                    </>
+                  ) : (
+                    <th>Stage Trail</th>
+                  )}
+                </tr>
+              </thead>
+              <tbody>
+                {visibleRecords.map((rec) => {
+                  const ai = aiMap[rec.source_row_id]
+                  return (
+                    <tr key={rec.id}>
+                      <td>#{rec.source_row_id}</td>
+                      <td>
+                        <div style={{ fontWeight: 600 }}>
+                          {[rec.first_name, rec.last_name].filter(Boolean).join(' ') || '—'}
+                        </div>
+                        <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
+                          ID: {rec.external_customer_id || '—'}
+                        </div>
+                      </td>
+                      <td style={{ fontSize: 12 }}>
+                        <div>{rec.address_line_1 || '—'}</div>
+                        <div style={{ color: 'var(--color-text-secondary)' }}>
+                          {[rec.city, rec.state, rec.zip5 ? `${rec.zip5}${rec.zip4 ? `-${rec.zip4}` : ''}` : '']
+                            .filter(Boolean)
+                            .join(', ')}
+                        </div>
+                      </td>
+                      <td><StatusBadge status={rec.final_status} /></td>
+                      <td style={{ fontSize: 12 }}>
+                        {rec.reason_code ? (
+                          <span style={{ color: 'var(--color-danger)', fontWeight: 600 }}>{rec.reason_code}</span>
+                        ) : (
+                          <span style={{ color: 'var(--color-success)' }}>Passed all stages</span>
+                        )}
+                      </td>
+                      {recordTab === 'AI' ? (
+                        <>
+                          <td>
+                            {ai ? (
+                              <span style={{ fontWeight: 700, color: ai.likely_to_convert ? 'var(--color-success)' : 'var(--color-text-secondary)' }}>
+                                {ai.likely_to_convert ? 'YES' : 'NO'} ({ai.conversion_tier})
+                              </span>
+                            ) : '—'}
+                          </td>
+                          <td>{ai ? `${(ai.conversion_probability * 100).toFixed(1)}%` : '—'}</td>
+                          <td style={{ fontSize: 12, maxWidth: 260 }}>{ai?.ai_rationale || '—'}</td>
+                        </>
+                      ) : (
+                        <td style={{ fontSize: 11, maxWidth: 280 }}>
+                          {(rec.step_trail || []).map((s) => `${s.step}:${s.status}`).join(' → ') || '—'}
+                        </td>
+                      )}
+                    </tr>
+                  )
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </Card>
 
       <Modal
         open={reviewAction !== null}
-        title={reviewAction === 'approve' ? 'Request Tolerance Override Approval' : 'Reject Run to Partner'}
+        title={reviewAction === 'approve' ? 'Request Tolerance Override Approval' : 'Reject Job to Partner'}
         onClose={() => setReviewAction(null)}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -186,7 +353,7 @@ export function RunDetailPage() {
             <label className="mf-label">Review Comment *</label>
             <textarea
               className="mf-textarea"
-              placeholder="Explain why this run should proceed or be returned to partner..."
+              placeholder="Explain why this job should proceed or be returned to partner..."
               value={comment}
               onChange={(e) => setComment(e.target.value)}
             />
