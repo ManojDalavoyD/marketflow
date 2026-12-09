@@ -1,0 +1,140 @@
+import { useEffect, useState, type FormEvent } from 'react'
+import { apiRequest } from '../api/client'
+import { Button, Card, EmptyState, Input, StatusBadge, useToast } from '../components/ui'
+
+interface RuleSetItem {
+  id: number
+  version: number
+  name: string
+  partner_id: number | null
+  effective_from: string
+  status: string
+  tolerances: Array<{ step_name: string; metric_name: string; warn_pct: number; stop_pct: number }>
+}
+
+interface SandboxResult {
+  run_id: number
+  baseline_mailable: number
+  sandbox_mailable: number
+  mailable_delta: number
+  sandbox_would_pause: boolean
+  sandbox_steps: Array<{ step_name: string; in_count: number; rejected_count: number; tolerance_status: string }>
+}
+
+export function RulesSandboxPage() {
+  const { notify } = useToast()
+  const [ruleSets, setRuleSets] = useState<RuleSetItem[]>([])
+  const [name, setName] = useState('Standard Rules v2')
+  const [stopPct, setStopPct] = useState('8.0')
+  const [sandboxRunId, setSandboxRunId] = useState('1')
+  const [sandboxQtyCap, setSandboxQtyCap] = useState('1')
+  const [sandboxResult, setSandboxResult] = useState<SandboxResult | null>(null)
+
+  function load() {
+    apiRequest<RuleSetItem[]>('/api/v1/rules/rule-sets').then(setRuleSets)
+  }
+
+  useEffect(load, [])
+
+  async function createRules(e: FormEvent) {
+    e.preventDefault()
+    try {
+      await apiRequest('/api/v1/rules/rule-sets', {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          effective_from: new Date().toISOString().slice(0, 10),
+          tolerances: [
+            { step_name: 'postal_cass', metric_name: 'not_deliverable_pct', warn_pct: 5.0, stop_pct: Number(stopPct) },
+          ],
+          submit_for_approval: true,
+        }),
+      })
+      notify('success', 'Draft RuleSet submitted for maker-checker approval')
+      load()
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Failed to create RuleSet')
+    }
+  }
+
+  async function runSandbox(e: FormEvent) {
+    e.preventDefault()
+    try {
+      const res = await apiRequest<SandboxResult>('/api/v1/rules/sandbox', {
+        method: 'POST',
+        body: JSON.stringify({
+          run_id: Number(sandboxRunId),
+          draft_config: { selection: { max_mail_quantity: Number(sandboxQtyCap) } },
+        }),
+      })
+      setSandboxResult(res)
+      notify('info', 'Sandbox dry-run completed (no production data modified)')
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Sandbox failed')
+    }
+  }
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+      <div>
+        <h1>Business Rules, Tolerances & Sandbox</h1>
+        <p style={{ color: 'var(--color-text-secondary)', fontSize: 13, marginTop: 4 }}>
+          Versioned, effective-dated rules & thresholds with dry-run what-if testing before go-live
+        </p>
+      </div>
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: 24 }}>
+        <Card title="Create RuleSet & Tolerance Version">
+          <form onSubmit={createRules} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <Input label="RuleSet Name" value={name} onChange={(e) => setName(e.target.value)} required />
+            <Input label="CASS Not-Deliverable Stop % (warn=5%)" type="number" step="0.5" value={stopPct} onChange={(e) => setStopPct(e.target.value)} required />
+            <Button type="submit">Submit for Approval</Button>
+          </form>
+        </Card>
+
+        <Card title="Rules Sandbox (Dry-Run Comparison)">
+          <form onSubmit={runSandbox} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <Input label="Past Run ID" type="number" value={sandboxRunId} onChange={(e) => setSandboxRunId(e.target.value)} required />
+            <Input label="Test Mail Quantity Cap" type="number" value={sandboxQtyCap} onChange={(e) => setSandboxQtyCap(e.target.value)} required />
+            <Button type="submit" variant="secondary">Run What-If Sandbox</Button>
+          </form>
+
+          {sandboxResult && (
+            <div style={{ marginTop: 16, padding: 12, backgroundColor: '#f8fafc', borderRadius: 8, fontSize: 13 }}>
+              <div><strong>Baseline Mailable:</strong> {sandboxResult.baseline_mailable}</div>
+              <div><strong>Sandbox Mailable:</strong> {sandboxResult.sandbox_mailable} (Delta: {sandboxResult.mailable_delta})</div>
+              <div><strong>Would Pause:</strong> {sandboxResult.sandbox_would_pause ? 'Yes' : 'No'}</div>
+            </div>
+          )}
+        </Card>
+      </div>
+
+      <Card title="Versioned RuleSets">
+        {ruleSets.length === 0 ? (
+          <EmptyState title="No rule sets" description="Create your first versioned rule set above." />
+        ) : (
+          <div className="mf-table-wrap">
+            <table className="mf-table">
+              <thead>
+                <tr><th>Version</th><th>Name</th><th>Effective From</th><th>Status</th><th>Tolerances</th></tr>
+              </thead>
+              <tbody>
+                {ruleSets.map((rs) => (
+                  <tr key={rs.id}>
+                    <td>v{rs.version}</td>
+                    <td style={{ fontWeight: 600 }}>{rs.name}</td>
+                    <td>{rs.effective_from}</td>
+                    <td><StatusBadge status={rs.status} /></td>
+                    <td style={{ fontSize: 12 }}>
+                      {rs.tolerances.map((t) => `${t.step_name}: warn ${t.warn_pct}% / stop ${t.stop_pct}%`).join('; ') || '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+    </div>
+  )
+}

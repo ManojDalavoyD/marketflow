@@ -1,0 +1,10 @@
+env                    = "prod"
+aws_region             = "us-east-1"
+vpc_cidr               = "10.22.0.0/16"
+db_instance_class      = "db.t4g.medium"
+db_allocated_storage   = 100
+redis_node_type        = "cache.t4g.small"
+api_desired_count      = 2
+worker_desired_count   = 3
+frontend_desired_count = 2
+data_retention_days    = 90

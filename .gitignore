@@ -46,3 +46,8 @@ data/outputs/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Local SQLite DBs
+*.db
+*.sqlite*
+
