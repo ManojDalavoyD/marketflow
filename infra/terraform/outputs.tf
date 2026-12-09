@@ -15,12 +15,7 @@ output "sqs_intake_queue_url" {
 
 output "rds_endpoint" {
   value       = aws_db_instance.postgres.endpoint
-  description = "Company/LBG PostgreSQL RDS endpoint"
-}
-
-output "acxiom_rds_endpoint" {
-  value       = aws_db_instance.acxiom_postgres.endpoint
-  description = "Separate Acxiom External Vendor PostgreSQL RDS endpoint"
+  description = "Company/LBG PostgreSQL RDS endpoint (hosts separate marketflow & acxiom_vendor databases)"
 }
 
 output "redis_endpoint" {

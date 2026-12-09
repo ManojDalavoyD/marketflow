@@ -253,23 +253,6 @@ resource "aws_db_instance" "postgres" {
   backup_retention_period = var.env == "prod" ? 7 : 1
 }
 
-resource "aws_db_instance" "acxiom_postgres" {
-  identifier              = "${local.name_prefix}-acxiom-pg"
-  engine                  = "postgres"
-  engine_version          = "16"
-  instance_class          = var.db_instance_class
-  allocated_storage       = var.db_allocated_storage
-  db_name                 = "acxiom_vendor"
-  username                = "acxiom"
-  password                = random_password.db_password.result
-  db_subnet_group_name    = aws_db_subnet_group.main.name
-  vpc_security_group_ids  = [aws_security_group.data.id]
-  storage_encrypted       = true
-  kms_key_id              = aws_kms_key.marketflow.arn
-  skip_final_snapshot     = var.env != "prod"
-  backup_retention_period = var.env == "prod" ? 7 : 1
-}
-
 resource "aws_elasticache_subnet_group" "main" {
   name       = "${local.name_prefix}-redis-subnets"
   subnet_ids = aws_subnet.private[*].id
@@ -309,7 +292,7 @@ resource "aws_secretsmanager_secret_version" "app_secrets" {
     JWT_SECRET_KEY     = random_password.jwt_secret.result
     PII_ENCRYPTION_KEY = replace(replace(random_id.fernet_seed.b64_std, "+", "-"), "/", "_")
     DATABASE_URL        = "postgresql+psycopg://marketflow:${random_password.db_password.result}@${aws_db_instance.postgres.endpoint}/marketflow"
-    ACXIOM_DATABASE_URL = "postgresql+psycopg://acxiom:${random_password.db_password.result}@${aws_db_instance.acxiom_postgres.endpoint}/acxiom_vendor"
+    ACXIOM_DATABASE_URL = "postgresql+psycopg://marketflow:${random_password.db_password.result}@${aws_db_instance.postgres.endpoint}/acxiom_vendor"
   })
 }
 

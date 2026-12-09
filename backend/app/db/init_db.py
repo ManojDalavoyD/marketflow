@@ -38,6 +38,16 @@ def init_db() -> None:
     """Create Company & Acxiom Vendor database tables and apply additive migrations."""
     Base.metadata.create_all(bind=engine)
     if acxiom_engine is not engine:
+        if acxiom_engine.dialect.name == "postgresql":
+            db_name = acxiom_engine.url.database
+            if db_name:
+                with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+                    exists = conn.execute(
+                        text("SELECT 1 FROM pg_database WHERE datname = :name"),
+                        {"name": db_name},
+                    ).scalar()
+                    if not exists:
+                        conn.execute(text(f'CREATE DATABASE "{db_name}"'))
         acxiom_tables = [
             AcxiomSuppressionFeed.__table__,
             ReferenceDataset.__table__,
