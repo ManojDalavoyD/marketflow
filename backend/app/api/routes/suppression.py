@@ -1,4 +1,7 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+import io
+
+import polars as pl
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -9,12 +12,14 @@ from app.models.suppression import (
     StateProductExclusion,
     SuppressionEntry,
     SuppressionList,
+    SuppressionListTypeEnum,
     SuppressionStatusEnum,
 )
 from app.models.user import RoleEnum, User
 from app.schemas.reference import (
     StateProductExclusionCreate,
     StateProductExclusionResponse,
+    SuppressionEntryItem,
     SuppressionListCreate,
     SuppressionListResponse,
 )
@@ -28,33 +33,30 @@ def build_suppression_match_key(first_name: str, last_name: str, address: str, z
     return f"{first_name.upper().strip()}|{last_name.upper().strip()}|{address.upper().strip()}|{zip5.strip()}"
 
 
-@router.post("/lists", response_model=SuppressionListResponse, status_code=status.HTTP_201_CREATED)
-def upload_suppression_list(
-    payload: SuppressionListCreate,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(
-        require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST)
-    ),
+def _create_suppression_list_with_entries(
+    db: Session,
+    *,
+    list_type: SuppressionListTypeEnum,
+    name: str,
+    product_code: str | None,
+    entries: list[SuppressionEntryItem],
+    current_user: User,
 ) -> SuppressionList:
-    """Upload a suppression list and submit for second-person maker-checker approval."""
+    """Persist a new suppression list + entries and open a maker-checker approval request."""
     max_ver = (
         db.query(func.max(SuppressionList.version))
-        .filter(SuppressionList.list_type == payload.list_type)
+        .filter(SuppressionList.list_type == list_type)
         .scalar()
         or 0
     )
-    norm_product = (
-        payload.product_code.upper().strip()
-        if payload.product_code and payload.product_code.strip()
-        else None
-    )
+    norm_product = product_code.upper().strip() if product_code and product_code.strip() else None
     supp_list = SuppressionList(
-        list_type=payload.list_type,
+        list_type=list_type,
         version=max_ver + 1,
-        name=payload.name,
+        name=name,
         product_code=norm_product,
         status=SuppressionStatusEnum.PENDING_APPROVAL,
-        record_count=len(payload.entries),
+        record_count=len(entries),
         uploaded_by_user_id=current_user.id,
     )
     db.add(supp_list)
@@ -70,10 +72,10 @@ def upload_suppression_list(
                 std_first_name=e.std_first_name.upper().strip(),
                 std_last_name=e.std_last_name.upper().strip(),
                 std_address_line_1=e.std_address_line_1.upper().strip(),
-                zip5=e.zip5,
+                zip5=e.zip5.strip()[:5],
                 reason_detail=e.reason_detail,
             )
-            for e in payload.entries
+            for e in entries
         ]
     )
 
@@ -86,6 +88,7 @@ def upload_suppression_list(
         new_value={
             "list_type": supp_list.list_type.value,
             "version": supp_list.version,
+            "product_code": supp_list.product_code,
             "record_count": supp_list.record_count,
         },
     )
@@ -100,6 +103,99 @@ def upload_suppression_list(
     )
     db.refresh(supp_list)
     return supp_list
+
+
+@router.post("/lists", response_model=SuppressionListResponse, status_code=status.HTTP_201_CREATED)
+def upload_suppression_list(
+    payload: SuppressionListCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST)
+    ),
+) -> SuppressionList:
+    """Upload a suppression list and submit for second-person maker-checker approval."""
+    return _create_suppression_list_with_entries(
+        db,
+        list_type=payload.list_type,
+        name=payload.name,
+        product_code=payload.product_code,
+        entries=payload.entries,
+        current_user=current_user,
+    )
+
+
+def _pick_col(cols: dict[str, str], candidates: tuple[str, ...]) -> str | None:
+    for c in candidates:
+        if c in cols:
+            return cols[c]
+    return None
+
+
+@router.post("/lists/upload", response_model=SuppressionListResponse, status_code=status.HTTP_201_CREATED)
+async def upload_suppression_csv(
+    list_type: SuppressionListTypeEnum = Form(...),
+    name: str = Form(...),
+    product_code: str | None = Form(default=None),
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST)
+    ),
+) -> SuppressionList:
+    """Bulk-upload a suppression CSV file (FIRST,LAST,ADDRESS,ZIP5) for maker-checker approval."""
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Uploaded CSV file is empty")
+    try:
+        df = pl.read_csv(io.BytesIO(raw), infer_schema_length=0)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"Invalid CSV: {exc}") from exc
+
+    col_lookup = {c.strip().lower(): c for c in df.columns}
+    fn_col = _pick_col(col_lookup, ("first_name", "std_first_name", "first", "fname"))
+    ln_col = _pick_col(col_lookup, ("last_name", "std_last_name", "last", "lname"))
+    addr_col = _pick_col(col_lookup, ("address_line_1", "std_address_line_1", "address", "addr1"))
+    zip_col = _pick_col(col_lookup, ("zip5", "zip", "postal_code"))
+    reason_col = _pick_col(col_lookup, ("reason", "reason_detail"))
+
+    if not all([fn_col, ln_col, addr_col, zip_col]):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="CSV must include columns for first name, last name, address, and zip5",
+        )
+
+    entries: list[SuppressionEntryItem] = []
+    for row in df.iter_rows(named=True):
+        fn = str(row.get(fn_col) or "").strip()
+        ln = str(row.get(ln_col) or "").strip()
+        addr = str(row.get(addr_col) or "").strip()
+        z5 = str(row.get(zip_col) or "").strip()[:5]
+        if not (fn and ln and addr and z5.isdigit() and len(z5) == 5):
+            continue
+        entries.append(
+            SuppressionEntryItem(
+                std_first_name=fn,
+                std_last_name=ln,
+                std_address_line_1=addr,
+                zip5=z5,
+                reason_detail=str(row.get(reason_col)).strip() if reason_col and row.get(reason_col) else None,
+            )
+        )
+
+    if not entries:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="No valid suppression rows found in CSV (requires non-empty name, address, and 5-digit ZIP)",
+        )
+
+    return _create_suppression_list_with_entries(
+        db,
+        list_type=list_type,
+        name=name,
+        product_code=product_code,
+        entries=entries,
+        current_user=current_user,
+    )
 
 
 @router.get("/lists", response_model=list[SuppressionListResponse])
