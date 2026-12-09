@@ -232,3 +232,28 @@ def test_product_scoped_suppression_allows_cross_sell(db_session: Session) -> No
     whole_life_map = _load_active_suppression_map(db_session, product_code="WHOLE_LIFE")
     assert "JANE|DOE|99 ELM ST|60601" in whole_life_map
     assert "ELENA|REYES|4200 SUNSET BLVD STE 300|90028" not in whole_life_map
+
+
+def test_bulk_suppression_csv_upload_endpoint(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    _seed_user(db_session, "bulkops@lbg.com", RoleEnum.DATA_OPS)
+    token = _login(client, "bulkops@lbg.com")
+
+    csv_bytes = (
+        b"FIRST,LAST,ADDRESS,ZIP5,REASON\n"
+        b"ALICE,WALKER,100 MAIN ST,60601,Opt out\n"
+        b"BOB,STONE,200 OAK AVE,62701,Deceased\n"
+    )
+    res = client.post(
+        "/api/v1/suppression/lists/upload",
+        headers={"Authorization": f"Bearer {token}"},
+        data={"list_type": "DO_NOT_MAIL", "name": "Bulk DNM Oct", "product_code": "TERM_LIFE"},
+        files={"file": ("dnm_bulk.csv", csv_bytes, "text/csv")},
+    )
+    assert res.status_code == 201
+    body = res.json()
+    assert body["record_count"] == 2
+    assert body["product_code"] == "TERM_LIFE"
+    assert body["status"] == "PENDING_APPROVAL"

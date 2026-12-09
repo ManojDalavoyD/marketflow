@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { apiRequest } from '../api/client'
-import { Button, Card, EmptyState, Input, Select, StatusBadge, useToast } from '../components/ui'
+import { Button, Card, EmptyState, FileDropzone, Input, Select, StatusBadge, useToast } from '../components/ui'
 
 interface SuppressionListItem {
   id: number
@@ -31,6 +31,7 @@ export function SuppressionPage() {
   const [listType, setListType] = useState('DO_NOT_MAIL')
   const [listName, setListName] = useState('Weekly DNM List')
   const [listProductCode, setListProductCode] = useState('')
+  const [suppFile, setSuppFile] = useState<File | null>(null)
   const [sampleEntry, setSampleEntry] = useState('JANE,DOE,99 ELM ST,60601')
 
   function load() {
@@ -60,17 +61,39 @@ export function SuppressionPage() {
 
   async function addSuppressionList(e: FormEvent) {
     e.preventDefault()
-    const [fn, ln, addr, zip5] = sampleEntry.split(',').map((s) => s.trim())
     try {
-      await apiRequest('/api/v1/suppression/lists', {
-        method: 'POST',
-        body: JSON.stringify({
-          list_type: listType,
-          name: listName,
-          product_code: listProductCode.trim() ? listProductCode.trim().toUpperCase() : null,
-          entries: [{ std_first_name: fn, std_last_name: ln, std_address_line_1: addr, zip5 }],
-        }),
-      })
+      if (suppFile) {
+        const fd = new FormData()
+        fd.append('list_type', listType)
+        fd.append('name', listName)
+        if (listProductCode.trim()) {
+          fd.append('product_code', listProductCode.trim().toUpperCase())
+        }
+        fd.append('file', suppFile)
+        await apiRequest('/api/v1/suppression/lists/upload', {
+          method: 'POST',
+          body: fd,
+        })
+        setSuppFile(null)
+      } else {
+        const entries = sampleEntry
+          .split('\n')
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .map((line) => {
+            const [fn, ln, addr, zip5] = line.split(',').map((s) => s.trim())
+            return { std_first_name: fn, std_last_name: ln, std_address_line_1: addr, zip5 }
+          })
+        await apiRequest('/api/v1/suppression/lists', {
+          method: 'POST',
+          body: JSON.stringify({
+            list_type: listType,
+            name: listName,
+            product_code: listProductCode.trim() ? listProductCode.trim().toUpperCase() : null,
+            entries,
+          }),
+        })
+      }
       notify('success', 'Suppression list submitted for maker-checker approval')
       load()
     } catch (err) {
@@ -103,12 +126,14 @@ export function SuppressionPage() {
               value={listProductCode}
               onChange={(e) => setListProductCode(e.target.value)}
             />
-            <Input
-              label="Entry (FIRST,LAST,ADDRESS,ZIP5)"
-              value={sampleEntry}
-              onChange={(e) => setSampleEntry(e.target.value)}
-              required
-            />
+            <FileDropzone file={suppFile} onFileSelect={setSuppFile} />
+            {!suppFile && (
+              <Input
+                label="Or Quick Entry (FIRST,LAST,ADDRESS,ZIP5)"
+                value={sampleEntry}
+                onChange={(e) => setSampleEntry(e.target.value)}
+              />
+            )}
             <Button type="submit">Submit List for Approval</Button>
           </form>
         </Card>
