@@ -58,22 +58,28 @@ def execute_retention_purge(
     return {"purged_runs": purged_runs, "purged_lineage_rows": purged_lineage}
 
 
-def get_operational_metrics(db: Session) -> dict[str, Any]:
-    """Return run counts by status, total records processed, and partner error-rate trends."""
-    status_rows = (
-        db.query(Run.status, func.count(Run.id))
-        .group_by(Run.status)
-        .all()
+def get_operational_metrics(
+    db: Session,
+    *,
+    allowed_partner_ids: list[int] | None = None,
+) -> dict[str, Any]:
+    """Return run counts by status and total records processed, scoped by partner access."""
+    status_query = db.query(Run.status, func.count(Run.id))
+    totals_query = db.query(
+        func.coalesce(func.sum(Run.total_in), 0),
+        func.coalesce(func.sum(Run.total_mailable), 0),
+        func.coalesce(func.sum(Run.total_rejected), 0),
     )
+    if allowed_partner_ids is not None:
+        status_query = status_query.filter(Run.partner_id.in_(allowed_partner_ids))
+        totals_query = totals_query.filter(Run.partner_id.in_(allowed_partner_ids))
+
+    status_rows = status_query.group_by(Run.status).all()
     runs_by_status = {
         (s.value if isinstance(s, RunStatusEnum) else str(s)): int(cnt)
         for s, cnt in status_rows
     }
-    totals = db.query(
-        func.coalesce(func.sum(Run.total_in), 0),
-        func.coalesce(func.sum(Run.total_mailable), 0),
-        func.coalesce(func.sum(Run.total_rejected), 0),
-    ).first()
+    totals = totals_query.first()
 
     return {
         "runs_by_status": runs_by_status,
