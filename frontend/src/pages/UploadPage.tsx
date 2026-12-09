@@ -46,8 +46,6 @@ export function UploadPage() {
   const [ruleMode, setRuleMode] = useState<'existing' | 'new'>('existing')
   const [selectedRuleSetId, setSelectedRuleSetId] = useState('')
   const [jobRuleName, setJobRuleName] = useState('Job Custom Rules')
-  const [minAge, setMinAge] = useState('18')
-  const [maxAge, setMaxAge] = useState('85')
   const [valStopPct, setValStopPct] = useState('7')
   const [cassStopPct, setCassStopPct] = useState('8')
   const [dedupeStopPct, setDedupeStopPct] = useState('15')
@@ -129,8 +127,6 @@ export function UploadPage() {
           'job_rule_set_json',
           JSON.stringify({
             name: jobRuleName,
-            min_age: Number(minAge) || 18,
-            max_age: Number(maxAge) || 85,
             val_stop_pct: Number(valStopPct) || 7,
             cass_stop_pct: Number(cassStopPct) || 8,
             dedupe_stop_pct: Number(dedupeStopPct) || 15,
@@ -265,8 +261,6 @@ export function UploadPage() {
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                   <Input label="Job RuleSet Name" value={jobRuleName} onChange={(e) => setJobRuleName(e.target.value)} />
                   <Input label="Max Mail Cap (optional)" type="number" value={maxMailQty} onChange={(e) => setMaxMailQty(e.target.value)} />
-                  <Input label="Min Age" type="number" value={minAge} onChange={(e) => setMinAge(e.target.value)} />
-                  <Input label="Max Age" type="number" value={maxAge} onChange={(e) => setMaxAge(e.target.value)} />
                   <Input label="Validation Stop %" type="number" value={valStopPct} onChange={(e) => setValStopPct(e.target.value)} />
                   <Input label="CASS Stop %" type="number" value={cassStopPct} onChange={(e) => setCassStopPct(e.target.value)} />
                   <Input label="Dedupe Stop %" type="number" value={dedupeStopPct} onChange={(e) => setDedupeStopPct(e.target.value)} />
