@@ -1,0 +1,842 @@
+import io
+from datetime import date, datetime, timezone
+from typing import Any
+
+import polars as pl
+from fastapi import HTTPException, status
+from sqlalchemy.orm import Session, joinedload
+
+from app.core.config import get_settings
+from app.core.pii import encrypt_pii, format_pii_record
+from app.models.approval import ApprovalTypeEnum
+from app.models.dbm import DbmJobReport, DbmVerificationStatusEnum
+from app.models.partner import Partner, PartnerLayout
+from app.models.reference import (
+    AddressReference,
+    MoversReference,
+    ReferenceDataset,
+    ReferenceDatasetStatusEnum,
+    ReferenceDatasetTypeEnum,
+)
+from app.models.rules import RuleSet
+from app.models.run import (
+    RecordLineage,
+    Run,
+    RunStatusEnum,
+    RunStepMetric,
+    ToleranceStatusEnum,
+)
+from app.models.suppression import (
+    StateProductExclusion,
+    SuppressionEntry,
+    SuppressionList,
+    SuppressionListTypeEnum,
+    SuppressionStatusEnum,
+)
+from app.models.user import User
+from app.pipeline.engine import (
+    IntakeError,
+    evaluate_step_tolerance,
+    step_deduplicate,
+    step_intake_and_map,
+    step_ncoa,
+    step_score_and_select,
+    step_standardise_and_cass,
+    step_suppress,
+    step_validate,
+)
+from app.services.ai_propensity_service import predict_record_conversion, summarize_run_ai_propensity
+from app.services.approval_service import create_approval_request
+from app.services.audit_service import log_audit_event
+from app.services.notification_service import notify_dbm_and_partner
+from app.services.rules_service import DEFAULT_RULE_CONFIG, resolve_effective_rule_set
+from app.services.storage import StorageBackend, compute_sha256, get_storage_backend
+
+
+def _load_active_address_ref_df(db: Session) -> pl.DataFrame:
+    ds = (
+        db.query(ReferenceDataset)
+        .filter(
+            ReferenceDataset.dataset_type == ReferenceDatasetTypeEnum.ADDRESS_CASS,
+            ReferenceDataset.status == ReferenceDatasetStatusEnum.ACTIVE,
+        )
+        .order_by(ReferenceDataset.version.desc())
+        .first()
+    )
+    if ds is None:
+        return pl.DataFrame(
+            schema={
+                "std_address_line_1": pl.Utf8,
+                "std_city": pl.Utf8,
+                "std_state": pl.Utf8,
+                "zip5": pl.Utf8,
+                "zip4": pl.Utf8,
+                "is_multi_unit": pl.Boolean,
+            }
+        )
+    rows = db.query(AddressReference).filter(AddressReference.dataset_id == ds.id).all()
+    if not rows:
+        return pl.DataFrame(
+            schema={
+                "std_address_line_1": pl.Utf8,
+                "std_city": pl.Utf8,
+                "std_state": pl.Utf8,
+                "zip5": pl.Utf8,
+                "zip4": pl.Utf8,
+                "is_multi_unit": pl.Boolean,
+            }
+        )
+    return pl.DataFrame(
+        [
+            {
+                "std_address_line_1": r.std_address_line_1,
+                "std_city": r.std_city,
+                "std_state": r.std_state,
+                "zip5": r.zip5,
+                "zip4": r.zip4,
+                "is_multi_unit": r.is_multi_unit,
+            }
+            for r in rows
+        ]
+    )
+
+
+def _load_active_movers_ref_df(db: Session) -> pl.DataFrame:
+    ds = (
+        db.query(ReferenceDataset)
+        .filter(
+            ReferenceDataset.dataset_type == ReferenceDatasetTypeEnum.MOVERS_NCOA,
+            ReferenceDataset.status == ReferenceDatasetStatusEnum.ACTIVE,
+        )
+        .order_by(ReferenceDataset.version.desc())
+        .first()
+    )
+    schema = {
+        "std_first_name": pl.Utf8,
+        "std_last_name": pl.Utf8,
+        "old_std_address": pl.Utf8,
+        "old_zip5": pl.Utf8,
+        "new_address_line_1": pl.Utf8,
+        "new_city": pl.Utf8,
+        "new_state": pl.Utf8,
+        "new_zip5": pl.Utf8,
+        "new_zip4": pl.Utf8,
+        "move_date": pl.Date,
+    }
+    if ds is None:
+        return pl.DataFrame(schema=schema)
+    rows = db.query(MoversReference).filter(MoversReference.dataset_id == ds.id).all()
+    if not rows:
+        return pl.DataFrame(schema=schema)
+    return pl.DataFrame(
+        [
+            {
+                "std_first_name": r.std_first_name,
+                "std_last_name": r.std_last_name,
+                "old_std_address": r.old_std_address,
+                "old_zip5": r.old_zip5,
+                "new_address_line_1": r.new_address_line_1,
+                "new_city": r.new_city,
+                "new_state": r.new_state,
+                "new_zip5": r.new_zip5,
+                "new_zip4": r.new_zip4,
+                "move_date": r.move_date,
+            }
+            for r in rows
+        ]
+    )
+
+
+def _load_active_suppression_map(
+    db: Session,
+    product_code: str | None = None,
+    *,
+    suppress_existing_customers: bool = True,
+    suppress_prior_responders: bool = True,
+    job_suppression_list_id: int | None = None,
+) -> dict[str, str]:
+    target_product = product_code.upper().strip() if product_code else None
+    allowed_types = [SuppressionListTypeEnum.DO_NOT_MAIL, SuppressionListTypeEnum.DECEASED]
+    if suppress_existing_customers:
+        allowed_types.append(SuppressionListTypeEnum.EXISTING_CUSTOMER)
+    if suppress_prior_responders:
+        allowed_types.append(SuppressionListTypeEnum.PRIOR_RESPONDER)
+
+    query = db.query(SuppressionList).filter(
+        SuppressionList.status == SuppressionStatusEnum.ACTIVE,
+        SuppressionList.list_type.in_(allowed_types),
+    )
+    if target_product:
+        query = query.filter(
+            (SuppressionList.product_code.is_(None))
+            | (SuppressionList.product_code == target_product)
+        )
+    else:
+        query = query.filter(SuppressionList.product_code.is_(None))
+    active_lists = query.all()
+    if job_suppression_list_id is not None and all(sl.id != job_suppression_list_id for sl in active_lists):
+        job_sl = db.query(SuppressionList).filter(SuppressionList.id == job_suppression_list_id).first()
+        if job_sl is not None:
+            active_lists.append(job_sl)
+    supp_map: dict[str, str] = {}
+    for sl in active_lists:
+        entries = db.query(SuppressionEntry).filter(SuppressionEntry.list_id == sl.id).all()
+        for e in entries:
+            supp_map[e.match_key] = f"SUPP_{sl.list_type.value}"
+    return supp_map
+
+
+def _load_excluded_states(db: Session, product_code: str) -> set[str]:
+    rows = (
+        db.query(StateProductExclusion)
+        .filter(
+            StateProductExclusion.product_code == product_code.upper(),
+            StateProductExclusion.is_active.is_(True),
+        )
+        .all()
+    )
+    return {r.excluded_state.upper() for r in rows}
+
+
+def _record_step_metric(
+    db: Session,
+    *,
+    run: Run,
+    step_name: str,
+    step_order: int,
+    in_count: int,
+    passed_count: int,
+    changed_count: int,
+    rejected_count: int,
+    reason_counts: dict[str, int],
+    tolerances: list[Any],
+    override_stop: bool = False,
+) -> bool:
+    """Persist step metric and return True if STOP tolerance was breached."""
+    tol_status_str, tol_detail = evaluate_step_tolerance(
+        step_name, in_count, rejected_count, reason_counts, tolerances
+    )
+    if override_stop and tol_status_str == "STOP":
+        tol_status_str = "WARNING"
+        tol_detail = f"OVERRIDDEN_BY_APPROVAL ({tol_detail})"
+
+    metric = RunStepMetric(
+        run_id=run.id,
+        step_name=step_name,
+        step_order=step_order,
+        in_count=in_count,
+        passed_count=passed_count,
+        changed_count=changed_count,
+        rejected_count=rejected_count,
+        tolerance_status=ToleranceStatusEnum(tol_status_str),
+        tolerance_detail=tol_detail,
+        reason_counts=reason_counts,
+    )
+    db.add(metric)
+    db.flush()
+    return tol_status_str == "STOP"
+
+
+def _persist_outputs_and_lineage(
+    db: Session,
+    *,
+    run: Run,
+    df: pl.DataFrame,
+    storage: StorageBackend,
+) -> None:
+    settings = get_settings()
+    mail_df = df.filter(pl.col("final_status") == "MAILABLE").select(
+        [
+            "source_row_id",
+            "external_customer_id",
+            "std_first_name",
+            "std_last_name",
+            "std_address_line_1",
+            "std_city",
+            "std_state",
+            "zip5",
+            "zip4",
+            "dpv_status",
+            "ncoa_updated",
+            "propensity_score",
+            "decile",
+            "key_code",
+        ]
+    )
+    rejects_df = df.filter(pl.col("final_status") != "MAILABLE").select(
+        [
+            "source_row_id",
+            "external_customer_id",
+            "first_name",
+            "last_name",
+            "address_line_1",
+            "city",
+            "state",
+            "zip",
+            "final_status",
+            "_reason_code",
+        ]
+    ).rename({"_reason_code": "reason_code"})
+
+    mail_key = f"runs/{run.partner_id}/{run.id}/final_mail_file.csv"
+    rejects_key = f"runs/{run.partner_id}/{run.id}/rejects_with_reasons.csv"
+
+    storage.put_bytes(settings.s3_bucket_outputs, mail_key, mail_df.write_csv().encode("utf-8"), "text/csv")
+    storage.put_bytes(
+        settings.s3_bucket_outputs, rejects_key, rejects_df.write_csv().encode("utf-8"), "text/csv"
+    )
+
+    run.mail_output_key = mail_key
+    run.rejects_output_key = rejects_key
+    run.total_mailable = mail_df.height
+    run.total_rejected = rejects_df.height
+    run.status = RunStatusEnum.COMPLETED
+    run.current_step = "completed"
+    run.completed_at = datetime.now(timezone.utc)
+
+    # Persist record-level lineage (cap DB rows at 5,000 for 1M+ scalability)
+    sample_df = df.head(5000)
+    lineage_rows: list[RecordLineage] = []
+    for r in sample_df.iter_rows(named=True):
+        trail = [
+            {"step": "intake", "status": "PASSED", "detail": f"row {r['source_row_id']} mapped"},
+            {
+                "step": "validation",
+                "status": "REJECTED" if (r.get("_reason_code") or "").startswith("VAL_") else "PASSED",
+                "reason": r.get("_reason_code") if (r.get("_reason_code") or "").startswith("VAL_") else None,
+            },
+            {
+                "step": "postal_cass",
+                "status": r.get("dpv_status"),
+                "zip4": r.get("zip4"),
+            },
+            {
+                "step": "postal_ncoa",
+                "status": "MOVED" if r.get("ncoa_updated") else "UNCHANGED",
+                "old_address": r.get("old_address_line_1"),
+                "new_address": r.get("std_address_line_1"),
+            },
+            {
+                "step": "final",
+                "status": r.get("final_status"),
+                "reason": r.get("_reason_code"),
+                "key_code": r.get("key_code"),
+            },
+        ]
+        lineage_rows.append(
+            RecordLineage(
+                run_id=run.id,
+                partner_id=run.partner_id,
+                source_row_id=int(r["source_row_id"]),
+                external_customer_id=r.get("external_customer_id"),
+                encrypted_first_name=encrypt_pii(r.get("std_first_name") or r.get("first_name")),
+                encrypted_last_name=encrypt_pii(r.get("std_last_name") or r.get("last_name")),
+                encrypted_address_1=encrypt_pii(r.get("std_address_line_1") or r.get("address_line_1")),
+                encrypted_dob=encrypt_pii(r.get("dob")),
+                city=r.get("std_city") or r.get("city"),
+                state=r.get("std_state") or r.get("state"),
+                zip5=r.get("zip5"),
+                zip4=r.get("zip4"),
+                dpv_status=r.get("dpv_status"),
+                ncoa_updated=bool(r.get("ncoa_updated")),
+                final_status=str(r["final_status"]),
+                reason_code=r.get("_reason_code"),
+                propensity_score=r.get("propensity_score"),
+                decile=r.get("decile"),
+                key_code=r.get("key_code"),
+                step_trail=trail,
+            )
+        )
+    db.add_all(lineage_rows)
+
+
+def execute_pipeline_for_run(
+    db: Session,
+    *,
+    run: Run,
+    actor: User | None,
+    storage: StorageBackend | None = None,
+    override_stop: bool = False,
+) -> Run:
+    """Execute the Polars pipeline for a Run, supporting pause & resume on tolerance breach."""
+    store = storage or get_storage_backend()
+    settings = get_settings()
+
+    partner = db.query(Partner).filter(Partner.id == run.partner_id).first()
+    layout = (
+        db.query(PartnerLayout)
+        .filter(PartnerLayout.partner_id == run.partner_id, PartnerLayout.is_active.is_(True))
+        .first()
+    )
+    if partner is None or layout is None:
+        run.status = RunStatusEnum.FAILED
+        run.intake_rejection_reason = "Missing active partner or partner layout map"
+        db.commit()
+        return run
+
+    rule_set = (
+        db.query(RuleSet)
+        .options(joinedload(RuleSet.tolerances))
+        .filter(RuleSet.id == run.rule_set_id)
+        .first()
+        if run.rule_set_id is not None
+        else resolve_effective_rule_set(db, partner_id=run.partner_id, as_of_date=run.received_date)
+    )
+    cfg = rule_set.config if rule_set else DEFAULT_RULE_CONFIG
+    tolerances = rule_set.tolerances if rule_set else []
+
+    run.layout_id = layout.id
+    run.rule_set_id = rule_set.id if rule_set else None
+    run.status = RunStatusEnum.RUNNING
+
+    # Clear prior step metrics if resuming
+    if override_stop:
+        db.query(RunStepMetric).filter(RunStepMetric.run_id == run.id).delete()
+        db.flush()
+
+    raw_bytes = store.get_bytes(settings.s3_bucket_raw, run.raw_storage_key)
+
+    # Step 1: Intake & Map
+    try:
+        df = step_intake_and_map(
+            raw_bytes,
+            run.file_format,
+            layout.column_map,
+            layout.mandatory_source_columns,
+        )
+    except IntakeError as exc:
+        run.status = RunStatusEnum.REJECTED_AT_INTAKE
+        run.current_step = "intake"
+        run.intake_rejection_reason = f"{exc.reason_code}: {exc.detail}"
+        run.completed_at = datetime.now(timezone.utc)
+        log_audit_event(
+            db,
+            actor=actor,
+            action="RUN_REJECTED_AT_INTAKE",
+            entity_type="run",
+            entity_id=run.id,
+            partner_id=run.partner_id,
+            new_value={"reason": run.intake_rejection_reason},
+        )
+        db.commit()
+        db.refresh(run)
+        return run
+
+    run.total_in = df.height
+    _record_step_metric(
+        db,
+        run=run,
+        step_name="intake",
+        step_order=1,
+        in_count=df.height,
+        passed_count=df.height,
+        changed_count=0,
+        rejected_count=0,
+        reason_counts={},
+        tolerances=tolerances,
+    )
+
+    # Step 2: Validation
+    in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+    df, val_reasons = step_validate(df, cfg.get("validation", {}))
+    rej_cnt = sum(val_reasons.values())
+    if _record_step_metric(
+        db,
+        run=run,
+        step_name="validation",
+        step_order=2,
+        in_count=in_cnt,
+        passed_count=in_cnt - rej_cnt,
+        changed_count=0,
+        rejected_count=rej_cnt,
+        reason_counts=val_reasons,
+        tolerances=tolerances,
+        override_stop=override_stop,
+    ):
+        return _pause_for_review(db, run, "validation", actor)
+
+    # Step 3: Standardisation & Simulated CASS
+    in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+    addr_ref_df = _load_active_address_ref_df(db)
+    df, cass_reasons, std_changed = step_standardise_and_cass(df, addr_ref_df, cfg.get("postal", {}))
+    rej_cnt = sum(cass_reasons.values())
+    if _record_step_metric(
+        db,
+        run=run,
+        step_name="postal_cass",
+        step_order=3,
+        in_count=in_cnt,
+        passed_count=in_cnt - rej_cnt,
+        changed_count=std_changed,
+        rejected_count=rej_cnt,
+        reason_counts=cass_reasons,
+        tolerances=tolerances,
+        override_stop=override_stop,
+    ):
+        return _pause_for_review(db, run, "postal_cass", actor)
+
+    # Step 4: Simulated NCOA (Movers)
+    in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+    movers_ref_df = _load_active_movers_ref_df(db)
+    df, ncoa_reasons, moved_cnt = step_ncoa(df, movers_ref_df, cfg.get("postal", {}))
+    if _record_step_metric(
+        db,
+        run=run,
+        step_name="postal_ncoa",
+        step_order=4,
+        in_count=in_cnt,
+        passed_count=in_cnt,
+        changed_count=moved_cnt,
+        rejected_count=0,
+        reason_counts=ncoa_reasons,
+        tolerances=tolerances,
+        override_stop=override_stop,
+    ):
+        return _pause_for_review(db, run, "postal_ncoa", actor)
+
+    # Step 5: Deduplication
+    in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+    dedupe_level = cfg.get("deduplication", {}).get("level", "household")
+    df, dedupe_reasons = step_deduplicate(df, level=dedupe_level)
+    rej_cnt = sum(dedupe_reasons.values())
+    if _record_step_metric(
+        db,
+        run=run,
+        step_name="deduplication",
+        step_order=5,
+        in_count=in_cnt,
+        passed_count=in_cnt - rej_cnt,
+        changed_count=0,
+        rejected_count=rej_cnt,
+        reason_counts=dedupe_reasons,
+        tolerances=tolerances,
+        override_stop=override_stop,
+    ):
+        return _pause_for_review(db, run, "deduplication", actor)
+
+    # Step 6: Suppression & State/Product Exclusions
+    in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+    supp_map = _load_active_suppression_map(
+        db,
+        product_code=run.product_code,
+        suppress_existing_customers=run.suppress_existing_customers,
+        suppress_prior_responders=run.suppress_prior_responders,
+        job_suppression_list_id=run.job_suppression_list_id,
+    )
+    excl_states = _load_excluded_states(db, run.product_code)
+    df, supp_reasons = step_suppress(df, supp_map, excl_states)
+    rej_cnt = sum(supp_reasons.values())
+    if _record_step_metric(
+        db,
+        run=run,
+        step_name="suppression",
+        step_order=6,
+        in_count=in_cnt,
+        passed_count=in_cnt - rej_cnt,
+        changed_count=0,
+        rejected_count=rej_cnt,
+        reason_counts=supp_reasons,
+        tolerances=tolerances,
+        override_stop=override_stop,
+    ):
+        return _pause_for_review(db, run, "suppression", actor)
+
+    # Step 7: Selection & Scoring
+    in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+    df, sel_reasons = step_score_and_select(
+        df, cfg.get("selection", {}), run.campaign_code, partner.code
+    )
+    over_cap = sum(sel_reasons.values())
+    _record_step_metric(
+        db,
+        run=run,
+        step_name="selection",
+        step_order=7,
+        in_count=in_cnt,
+        passed_count=in_cnt - over_cap,
+        changed_count=0,
+        rejected_count=over_cap,
+        reason_counts=sel_reasons,
+        tolerances=tolerances,
+    )
+
+    _persist_outputs_and_lineage(db, run=run, df=df, storage=store)
+    log_audit_event(
+        db,
+        actor=actor,
+        action="RUN_COMPLETED",
+        entity_type="run",
+        entity_id=run.id,
+        partner_id=run.partner_id,
+        new_value={"total_in": run.total_in, "total_mailable": run.total_mailable},
+    )
+    db.commit()
+    db.refresh(run)
+    _upsert_dbm_report_and_notify(db, run=run, partner=partner)
+    return run
+
+
+def _upsert_dbm_report_and_notify(
+    db: Session,
+    *,
+    run: Run,
+    partner: Partner | None,
+    stop_reason: str | None = None,
+) -> DbmJobReport:
+    settings = get_settings()
+    metrics = (
+        db.query(RunStepMetric)
+        .filter(RunStepMetric.run_id == run.id)
+        .order_by(RunStepMetric.step_order)
+        .all()
+    )
+    stage_breakdown = [
+        {
+            "step_name": m.step_name,
+            "step_order": m.step_order,
+            "in_count": m.in_count,
+            "passed_count": m.passed_count,
+            "rejected_count": m.rejected_count,
+            "tolerance_status": m.tolerance_status.value,
+            "tolerance_detail": m.tolerance_detail,
+            "reason_counts": m.reason_counts or {},
+        }
+        for m in metrics
+    ]
+
+    lineage_rows = (
+        db.query(RecordLineage)
+        .filter(RecordLineage.run_id == run.id)
+        .limit(5000)
+        .all()
+    )
+    preds = [
+        predict_record_conversion(
+            dpv_status=r.dpv_status,
+            ncoa_updated=r.ncoa_updated,
+            propensity_score=r.propensity_score,
+            decile=r.decile,
+            key_code=r.key_code,
+            final_status=r.final_status,
+        )
+        for r in lineage_rows
+    ]
+    ai_summary = summarize_run_ai_propensity(preds)
+
+    partner_code = partner.code if partner else str(run.partner_id)
+    partner_email = partner.contact_email if partner else None
+    dispatched = notify_dbm_and_partner(
+        partner_email=partner_email,
+        dbm_email=settings.dbm_team_email,
+        run_id=run.id,
+        partner_code=partner_code,
+        campaign_code=run.campaign_code,
+        status=run.status.value,
+        total_in=run.total_in,
+        total_mailable=run.total_mailable,
+        total_rejected=run.total_rejected,
+        stage_breakdown=stage_breakdown,
+        ai_summary=ai_summary,
+        stop_reason=stop_reason,
+    )
+
+    report = db.query(DbmJobReport).filter(DbmJobReport.run_id == run.id).first()
+    if report is None:
+        report = DbmJobReport(
+            run_id=run.id,
+            partner_id=run.partner_id,
+            partner_code=partner_code,
+            campaign_code=run.campaign_code,
+            job_status=run.status.value,
+            recipient_email=settings.dbm_team_email,
+            total_in=run.total_in,
+            total_mailable=run.total_mailable,
+            total_rejected=run.total_rejected,
+            stage_breakdown=stage_breakdown,
+            ai_conversion_summary=ai_summary,
+            email_dispatched=dispatched,
+            verification_status=DbmVerificationStatusEnum.PENDING_VERIFICATION,
+        )
+        db.add(report)
+    else:
+        report.job_status = run.status.value
+        report.total_in = run.total_in
+        report.total_mailable = run.total_mailable
+        report.total_rejected = run.total_rejected
+        report.stage_breakdown = stage_breakdown
+        report.ai_conversion_summary = ai_summary
+        report.email_dispatched = dispatched
+    db.commit()
+    db.refresh(report)
+    return report
+
+
+def _pause_for_review(db: Session, run: Run, step_name: str, actor: User | None) -> Run:
+    run.status = RunStatusEnum.NEEDS_REVIEW
+    run.current_step = step_name
+    log_audit_event(
+        db,
+        actor=actor,
+        action="RUN_PAUSED_TOLERANCE_BREACH",
+        entity_type="run",
+        entity_id=run.id,
+        partner_id=run.partner_id,
+        new_value={"step": step_name, "status": RunStatusEnum.NEEDS_REVIEW.value},
+    )
+    db.commit()
+    db.refresh(run)
+    partner = db.query(Partner).filter(Partner.id == run.partner_id).first()
+    _upsert_dbm_report_and_notify(
+        db,
+        run=run,
+        partner=partner,
+        stop_reason=f"Paused at step '{step_name}' due to stop_pct tolerance breach.",
+    )
+    return run
+
+
+def create_run_from_bytes(
+    db: Session,
+    *,
+    partner_id: int,
+    campaign_code: str,
+    product_code: str,
+    file_name: str,
+    file_format: str,
+    received_date: date,
+    raw_bytes: bytes,
+    actor: User | None,
+    storage: StorageBackend | None = None,
+    suppress_existing_customers: bool = True,
+    suppress_prior_responders: bool = True,
+    rule_set_id: int | None = None,
+    job_suppression_list_id: int | None = None,
+) -> Run:
+    """Persist raw file untouched and create a Run record."""
+    store = storage or get_storage_backend()
+    settings = get_settings()
+    checksum = compute_sha256(raw_bytes)
+    run = Run(
+        partner_id=partner_id,
+        campaign_code=campaign_code,
+        product_code=product_code,
+        file_name=file_name,
+        file_format=file_format,
+        received_date=received_date,
+        sha256_checksum=checksum,
+        raw_storage_key="pending",
+        status=RunStatusEnum.QUEUED,
+        rule_set_id=rule_set_id,
+        suppress_existing_customers=suppress_existing_customers,
+        suppress_prior_responders=suppress_prior_responders,
+        job_suppression_list_id=job_suppression_list_id,
+        created_by_user_id=actor.id if actor else None,
+    )
+    db.add(run)
+    db.flush()
+
+    raw_key = f"raw/{partner_id}/{run.id}/{file_name}"
+    store.put_bytes(settings.s3_bucket_raw, raw_key, raw_bytes)
+    run.raw_storage_key = raw_key
+    log_audit_event(
+        db,
+        actor=actor,
+        action="RUN_CREATED",
+        entity_type="run",
+        entity_id=run.id,
+        partner_id=partner_id,
+        new_value={"file_name": file_name, "checksum": checksum},
+    )
+    db.commit()
+    db.refresh(run)
+    return run
+
+
+def handle_run_review(
+    db: Session,
+    *,
+    run: Run,
+    action: str,
+    comment: str,
+    actor: User,
+) -> Run:
+    """Reject a NEEDS_REVIEW run back to partner or submit maker-checker approval to resume."""
+    if run.status != RunStatusEnum.NEEDS_REVIEW:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Run is {run.status.value}, not NEEDS_REVIEW",
+        )
+    if action == "reject":
+        run.status = RunStatusEnum.REJECTED_BY_REVIEW
+        run.review_comment = comment
+        run.completed_at = datetime.now(timezone.utc)
+        log_audit_event(
+            db,
+            actor=actor,
+            action="RUN_REJECTED_BY_REVIEW",
+            entity_type="run",
+            entity_id=run.id,
+            partner_id=run.partner_id,
+            new_value={"comment": comment},
+        )
+        db.commit()
+        db.refresh(run)
+        return run
+
+    # action == "approve": submit maker-checker STOPPED_RUN_OVERRIDE
+    run.review_comment = comment
+    create_approval_request(
+        db,
+        maker=actor,
+        request_type=ApprovalTypeEnum.STOPPED_RUN_OVERRIDE,
+        entity_type="run",
+        entity_id=run.id,
+        partner_id=run.partner_id,
+        payload={"paused_step": run.current_step},
+        comment=comment,
+    )
+    db.refresh(run)
+    return run
+
+
+def export_run_csv_for_user(
+    db: Session,
+    *,
+    run: Run,
+    file_type: str,
+    user: User,
+    storage: StorageBackend | None = None,
+) -> bytes:
+    """Return final mail or rejects CSV with role-based PII masking applied."""
+    store = storage or get_storage_backend()
+    settings = get_settings()
+    key = run.mail_output_key if file_type == "mail" else run.rejects_output_key
+    if not key:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"No {file_type} output available for run {run.id}",
+        )
+    raw_csv = store.get_bytes(settings.s3_bucket_outputs, key)
+    df = pl.read_csv(io.BytesIO(raw_csv), infer_schema_length=0)
+    masked_rows = []
+    for row in df.iter_rows(named=True):
+        # Normalise column names for masking helper
+        alias_row = dict(row)
+        if "std_first_name" in alias_row:
+            alias_row["first_name"] = alias_row["std_first_name"]
+        if "std_last_name" in alias_row:
+            alias_row["last_name"] = alias_row["std_last_name"]
+        if "std_address_line_1" in alias_row:
+            alias_row["address_line_1"] = alias_row["std_address_line_1"]
+        formatted = format_pii_record(alias_row, user.role)
+        if "std_first_name" in row:
+            formatted["std_first_name"] = formatted.pop("first_name")
+        if "std_last_name" in row:
+            formatted["std_last_name"] = formatted.pop("last_name")
+        if "std_address_line_1" in row:
+            formatted["std_address_line_1"] = formatted.pop("address_line_1")
+        masked_rows.append(formatted)
+
+    if not masked_rows:
+        return raw_csv
+    return pl.DataFrame(masked_rows).write_csv().encode("utf-8")

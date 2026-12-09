@@ -3,6 +3,7 @@ fastapi==0.115.6
 uvicorn[standard]==0.34.0
 python-multipart==0.0.20
 pydantic==2.10.4
+email-validator==2.2.0
 pydantic-settings==2.7.1
 
 # Database & Migrations
@@ -18,7 +19,7 @@ pyarrow==18.1.0
 
 # Async Jobs & Scheduling
 celery==5.4.0
-redis==5.2.1
+redis==6.1.0
 
 # Storage & Cloud
 boto3==1.35.90
