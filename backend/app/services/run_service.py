@@ -771,6 +771,40 @@ def handle_run_review(
         run.status = RunStatusEnum.REJECTED_BY_REVIEW
         run.review_comment = comment
         run.completed_at = datetime.now(timezone.utc)
+        partner = db.query(Partner).filter(Partner.id == run.partner_id).first()
+        metrics = (
+            db.query(RunStepMetric)
+            .filter(RunStepMetric.run_id == run.id)
+            .order_by(RunStepMetric.step_order.asc())
+            .all()
+        )
+        breakdown = [
+            {
+                "step_name": m.step_name,
+                "step_order": m.step_order,
+                "in_count": m.in_count,
+                "passed_count": m.passed_count,
+                "rejected_count": m.rejected_count,
+                "tolerance_status": m.tolerance_status.value,
+                "tolerance_detail": m.tolerance_detail,
+                "reason_counts": m.reason_counts,
+            }
+            for m in metrics
+        ]
+        dropped_total = sum(m.rejected_count for m in metrics)
+        email_sent = notify_dbm_and_partner(
+            partner_email=partner.contact_email if partner else None,
+            dbm_email=get_settings().dbm_team_email,
+            run_id=run.id,
+            partner_code=partner.code if partner else f"PARTNER_{run.partner_id}",
+            campaign_code=run.campaign_code,
+            status="REJECTED_BY_REVIEW",
+            total_in=run.total_in,
+            total_mailable=0,
+            total_rejected=dropped_total,
+            stage_breakdown=breakdown,
+            stop_reason=f"Rejected back to partner: {comment}",
+        )
         log_audit_event(
             db,
             actor=actor,
@@ -778,7 +812,11 @@ def handle_run_review(
             entity_type="run",
             entity_id=run.id,
             partner_id=run.partner_id,
-            new_value={"comment": comment},
+            new_value={
+                "comment": comment,
+                "partner_email": partner.contact_email if partner else None,
+                "partner_email_sent": email_sent,
+            },
         )
         db.commit()
         db.refresh(run)
