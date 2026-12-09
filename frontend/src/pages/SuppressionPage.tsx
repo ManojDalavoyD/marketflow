@@ -138,7 +138,9 @@ export function SuppressionPage() {
             </Select>
             <Select label="Data Source" value={sourceMode} onChange={(e) => setSourceMode(e.target.value as 'database' | 'csv')}>
               <option value="database">
-                {requiresProductScope ? 'Use LBG CRM Database (RDS)' : 'Use Acxiom Vendor Database (RDS)'}
+                {requiresProductScope
+                  ? 'Use LBG Company CRM RDS (Internal DB)'
+                  : 'Use Acxiom Vendor RDS (Separate External DB)'}
               </option>
               <option value="csv">Upload CSV File</option>
             </Select>

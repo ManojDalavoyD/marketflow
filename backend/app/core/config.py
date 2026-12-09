@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     pii_encryption_key: str = ""
 
     database_url: str = "postgresql+psycopg://marketflow:marketflow_dev_pw@localhost:5432/marketflow"
+    acxiom_database_url: str | None = None
     redis_url: str = "redis://localhost:6379/0"
     celery_broker_url: str = "redis://localhost:6379/0"
     celery_result_backend: str = "redis://localhost:6379/1"
