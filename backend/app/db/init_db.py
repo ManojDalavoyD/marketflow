@@ -103,7 +103,7 @@ def seed_initial_data() -> None:
             partner = Partner(
                 code="BANK_A",
                 name="First Horizon Bank",
-                contact_email="feeds@banka.com",
+                contact_email="dalavoymanoj610@gmail.com",
                 s3_landing_prefix="partners/bank_a/inbox/",
                 delivery_schedule_cron="0 6 * * 1",
             )
