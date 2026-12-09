@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { apiRequest } from '../api/client'
 import { Button, Card, EmptyState, Input, StatusBadge, useToast } from '../components/ui'
+import { useAuth } from '../context/AuthContext'
 
 interface PartnerRow {
   id: number
@@ -13,6 +14,7 @@ interface PartnerRow {
 }
 
 export function PartnersPage() {
+  const { user } = useAuth()
   const { notify } = useToast()
   const [partners, setPartners] = useState<PartnerRow[]>([])
   const [code, setCode] = useState('BANK_NEW')
@@ -54,18 +56,20 @@ export function PartnersPage() {
         </p>
       </div>
 
-      <Card title="Onboard New Partner (Admin)">
-        <form
-          onSubmit={onboardPartner}
-          style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16, alignItems: 'end' }}
-        >
-          <Input label="Partner Code" value={code} onChange={(e) => setCode(e.target.value)} required />
-          <Input label="Partner Name" value={name} onChange={(e) => setName(e.target.value)} required />
-          <Input label="Contact Email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
-          <Input label="Delivery Cron" value={cronExpr} onChange={(e) => setCronExpr(e.target.value)} />
-          <Button type="submit">Onboard Partner</Button>
-        </form>
-      </Card>
+      {user?.role === 'Admin' && (
+        <Card title="Onboard New Partner (Admin)">
+          <form
+            onSubmit={onboardPartner}
+            style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16, alignItems: 'end' }}
+          >
+            <Input label="Partner Code" value={code} onChange={(e) => setCode(e.target.value)} required />
+            <Input label="Partner Name" value={name} onChange={(e) => setName(e.target.value)} required />
+            <Input label="Contact Email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+            <Input label="Delivery Cron" value={cronExpr} onChange={(e) => setCronExpr(e.target.value)} />
+            <Button type="submit">Onboard Partner</Button>
+          </form>
+        </Card>
+      )}
 
       <Card title="Active Partners">
         {partners.length === 0 ? (
