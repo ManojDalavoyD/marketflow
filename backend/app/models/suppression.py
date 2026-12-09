@@ -34,6 +34,7 @@ class SuppressionList(Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     product_code: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    source_system: Mapped[str] = mapped_column(String(64), nullable=False, default="MANUAL_CSV")
     status: Mapped[SuppressionStatusEnum] = mapped_column(
         Enum(SuppressionStatusEnum, name="suppression_status_enum"),
         nullable=False,
@@ -47,6 +48,43 @@ class SuppressionList(Base):
         nullable=False,
         default=lambda: datetime.now(timezone.utc),
     )
+
+
+class AcxiomSuppressionFeed(Base):
+    """External vendor (Acxiom / SSA DMF) feed in RDS for DO_NOT_MAIL & DECEASED records."""
+
+    __tablename__ = "acxiom_suppression_feed"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    list_type: Mapped[SuppressionListTypeEnum] = mapped_column(
+        Enum(SuppressionListTypeEnum, name="suppression_list_type_enum"),
+        nullable=False,
+        index=True,
+    )
+    std_first_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    std_last_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    std_address_line_1: Mapped[str] = mapped_column(String(255), nullable=False)
+    zip5: Mapped[str] = mapped_column(String(5), nullable=False)
+    reason_detail: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+
+class CrmCustomerFeed(Base):
+    """Internal LBG CRM platform table in RDS for EXISTING_CUSTOMER & PRIOR_RESPONDER records."""
+
+    __tablename__ = "crm_customer_feed"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    list_type: Mapped[SuppressionListTypeEnum] = mapped_column(
+        Enum(SuppressionListTypeEnum, name="suppression_list_type_enum"),
+        nullable=False,
+        index=True,
+    )
+    product_code: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    std_first_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    std_last_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    std_address_line_1: Mapped[str] = mapped_column(String(255), nullable=False)
+    zip5: Mapped[str] = mapped_column(String(5), nullable=False)
+    reason_detail: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
 
 class SuppressionEntry(Base):

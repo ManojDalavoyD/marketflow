@@ -24,6 +24,7 @@ DEFAULT_RULE_CONFIG: dict[str, Any] = {
         "reject_missing_unit": False,
     },
     "deduplication": {
+        "level": "household",
         "match_key": ["std_last_name", "std_first_name", "std_address_line_1", "zip9"],
         "survivorship": "most_recent_then_most_complete",
     },

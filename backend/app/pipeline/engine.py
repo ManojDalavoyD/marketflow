@@ -401,8 +401,9 @@ def step_ncoa(
 def step_deduplicate(
     df: pl.DataFrame,
     prior_campaign_keys: set[str] | None = None,
+    level: str = "individual",
 ) -> tuple[pl.DataFrame, dict[str, int]]:
-    """Deduplicate active records intra-file and cross-file using survivorship rules."""
+    """Deduplicate active records (individual exact match + optional household roof merge)."""
     prior_keys = prior_campaign_keys or set()
     df = df.with_columns(
         pl.concat_str(
@@ -415,6 +416,13 @@ def step_deduplicate(
             ],
             separator="|",
         ).alias("_match_key"),
+        pl.concat_str(
+            [
+                pl.col("std_address_line_1"),
+                pl.col("zip5"),
+            ],
+            separator="|",
+        ).alias("_household_key"),
         pl.col("partner_record_date").fill_null("1900-01-01").alias("_sort_date"),
     )
 
@@ -433,18 +441,43 @@ def step_deduplicate(
         active.filter(pl.col("_intra_dup") | pl.col("_cross_dup"))["source_row_id"].to_list()
     )
 
+    hh_dup_ids: set[int] = set()
+    if level == "household":
+        surviving_after_ind = active.filter(~pl.col("source_row_id").is_in(list(dup_ids))).sort(
+            ["_household_key", "_sort_date", "source_row_id"],
+            descending=[False, True, False],
+        )
+        surviving_after_ind = surviving_after_ind.with_columns(
+            (
+                pl.col("_household_key").is_duplicated()
+                & (pl.col("_household_key").cum_count().over("_household_key") > 1)
+            ).alias("_hh_dup")
+        )
+        hh_dup_ids = set(
+            surviving_after_ind.filter(pl.col("_hh_dup"))["source_row_id"].to_list()
+        )
+
     df = df.with_columns(
-        pl.when((pl.col("_status") == "ACTIVE") & pl.col("source_row_id").is_in(list(dup_ids)))
+        pl.when(
+            (pl.col("_status") == "ACTIVE")
+            & (pl.col("source_row_id").is_in(list(dup_ids)) | pl.col("source_row_id").is_in(list(hh_dup_ids)))
+        )
         .then(pl.lit("DUPLICATE"))
         .otherwise(pl.col("_status"))
         .alias("_status"),
         pl.when((pl.col("_status") == "ACTIVE") & pl.col("source_row_id").is_in(list(dup_ids)))
         .then(pl.lit("DEDUPE_DUPLICATE"))
+        .when((pl.col("_status") == "ACTIVE") & pl.col("source_row_id").is_in(list(hh_dup_ids)))
+        .then(pl.lit("DEDUPE_HOUSEHOLD_MERGED"))
         .otherwise(pl.col("_reason_code"))
         .alias("_reason_code"),
     )
-    dup_count = len(dup_ids)
-    return df, ({"DEDUPE_DUPLICATE": dup_count} if dup_count > 0 else {})
+    reasons: dict[str, int] = {}
+    if dup_ids:
+        reasons["DEDUPE_DUPLICATE"] = len(dup_ids)
+    if hh_dup_ids:
+        reasons["DEDUPE_HOUSEHOLD_MERGED"] = len(hh_dup_ids)
+    return df, reasons
 
 
 def step_suppress(

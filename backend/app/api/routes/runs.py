@@ -74,6 +74,10 @@ async def upload_and_run(
                 "min_age": int(jr.get("min_age", 18)),
                 "max_age": int(jr.get("max_age", 85)),
             },
+            "deduplication": {
+                **DEFAULT_RULE_CONFIG["deduplication"],
+                "level": str(jr.get("dedupe_level", "household")),
+            },
             "selection": {
                 **DEFAULT_RULE_CONFIG["selection"],
                 "max_mail_quantity": int(jr["max_mail_quantity"]) if jr.get("max_mail_quantity") else None,

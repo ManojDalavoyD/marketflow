@@ -51,6 +51,7 @@ export function UploadPage() {
   const [valStopPct, setValStopPct] = useState('7')
   const [cassStopPct, setCassStopPct] = useState('8')
   const [dedupeStopPct, setDedupeStopPct] = useState('15')
+  const [dedupeLevel, setDedupeLevel] = useState<'household' | 'individual'>('household')
   const [maxMailQty, setMaxMailQty] = useState('')
 
   // AWS-style Suppression selector (existing vs new; global DNM/Deceased always ON)
@@ -128,6 +129,7 @@ export function UploadPage() {
             val_stop_pct: Number(valStopPct) || 7,
             cass_stop_pct: Number(cassStopPct) || 8,
             dedupe_stop_pct: Number(dedupeStopPct) || 15,
+            dedupe_level: dedupeLevel,
             max_mail_quantity: maxMailQty.trim() ? Number(maxMailQty) : null,
           }),
         )
@@ -251,6 +253,10 @@ export function UploadPage() {
                   <Input label="Validation Stop %" type="number" value={valStopPct} onChange={(e) => setValStopPct(e.target.value)} />
                   <Input label="CASS Stop %" type="number" value={cassStopPct} onChange={(e) => setCassStopPct(e.target.value)} />
                   <Input label="Dedupe Stop %" type="number" value={dedupeStopPct} onChange={(e) => setDedupeStopPct(e.target.value)} />
+                  <Select label="Deduplication" value={dedupeLevel} onChange={(e) => setDedupeLevel(e.target.value as 'household' | 'individual')}>
+                    <option value="household">Household (1 per roof)</option>
+                    <option value="individual">Individual only</option>
+                  </Select>
                 </div>
               )}
             </div>

@@ -22,6 +22,8 @@ from app.models.reference import (
 from app.models.rules import RuleSet, RuleSetStatusEnum, ToleranceRule  # noqa: F401
 from app.models.run import RecordLineage, Run, RunStepMetric  # noqa: F401
 from app.models.suppression import (
+    AcxiomSuppressionFeed,
+    CrmCustomerFeed,
     StateProductExclusion,
     SuppressionEntry,
     SuppressionList,
@@ -38,9 +40,13 @@ def init_db() -> None:
     inspector = inspect(engine)
     if "suppression_lists" in inspector.get_table_names():
         cols = {c["name"] for c in inspector.get_columns("suppression_lists")}
-        if "product_code" not in cols:
-            with engine.begin() as conn:
+        with engine.begin() as conn:
+            if "product_code" not in cols:
                 conn.execute(text("ALTER TABLE suppression_lists ADD COLUMN product_code VARCHAR(64)"))
+            if "source_system" not in cols:
+                conn.execute(
+                    text("ALTER TABLE suppression_lists ADD COLUMN source_system VARCHAR(64) NOT NULL DEFAULT 'MANUAL_CSV'")
+                )
     if "runs" in inspector.get_table_names():
         run_cols = {c["name"] for c in inspector.get_columns("runs")}
         with engine.begin() as conn:
@@ -279,5 +285,51 @@ def _seed_baseline_suppression_data(db) -> None:
                 reason="Product not filed with NY Department of Financial Services",
                 is_active=True,
             )
+        )
+
+    if db.query(AcxiomSuppressionFeed).count() == 0:
+        db.add_all(
+            [
+                AcxiomSuppressionFeed(
+                    list_type=SuppressionListTypeEnum.DO_NOT_MAIL,
+                    std_first_name="JANE",
+                    std_last_name="DOE",
+                    std_address_line_1="99 ELM ST",
+                    zip5="60601",
+                    reason_detail="Acxiom DMA Opt-Out Feed",
+                ),
+                AcxiomSuppressionFeed(
+                    list_type=SuppressionListTypeEnum.DECEASED,
+                    std_first_name="ARTHUR",
+                    std_last_name="PENDLETON",
+                    std_address_line_1="1600 PENNSYLVANIA AVE NW",
+                    zip5="20500",
+                    reason_detail="Acxiom SSA Death Master File",
+                ),
+            ]
+        )
+
+    if db.query(CrmCustomerFeed).count() == 0:
+        db.add_all(
+            [
+                CrmCustomerFeed(
+                    list_type=SuppressionListTypeEnum.EXISTING_CUSTOMER,
+                    product_code="TERM_LIFE",
+                    std_first_name="ELENA",
+                    std_last_name="REYES",
+                    std_address_line_1="4200 SUNSET BLVD STE 300",
+                    zip5="90028",
+                    reason_detail="LBG CRM Active Policy #TL-90812",
+                ),
+                CrmCustomerFeed(
+                    list_type=SuppressionListTypeEnum.PRIOR_RESPONDER,
+                    product_code="TERM_LIFE",
+                    std_first_name="ROBERT",
+                    std_last_name="MILLER",
+                    std_address_line_1="200 WOODWARD AVE",
+                    zip5="48226",
+                    reason_detail="LBG CRM Recent Quote Response",
+                ),
+            ]
         )
     db.commit()

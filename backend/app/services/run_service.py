@@ -496,7 +496,8 @@ def execute_pipeline_for_run(
 
     # Step 5: Deduplication
     in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-    df, dedupe_reasons = step_deduplicate(df)
+    dedupe_level = cfg.get("deduplication", {}).get("level", "household")
+    df, dedupe_reasons = step_deduplicate(df, level=dedupe_level)
     rej_cnt = sum(dedupe_reasons.values())
     if _record_step_metric(
         db,

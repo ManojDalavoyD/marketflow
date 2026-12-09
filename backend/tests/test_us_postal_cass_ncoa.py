@@ -123,3 +123,40 @@ def test_ncoa_updates_moved_person_to_current_address_and_keeps_old() -> None:
     assert row["std_state"] == "CA"
     assert row["zip5"] == "90028"
     assert row["zip4"] == "3344"
+
+
+def test_household_deduplication_merges_same_roof_into_single_mail() -> None:
+    from app.pipeline.engine import step_deduplicate
+
+    df = pl.DataFrame(
+        [
+            {
+                "source_row_id": 1,
+                "std_first_name": "JOHN",
+                "std_last_name": "SMITH",
+                "std_address_line_1": "123 N MAIN ST APT 4B",
+                "zip5": "62701",
+                "zip4": "1001",
+                "partner_record_date": "2026-10-01",
+                "_status": "ACTIVE",
+                "_reason_code": None,
+            },
+            {
+                "source_row_id": 2,
+                "std_first_name": "SARAH",
+                "std_last_name": "JONES",
+                "std_address_line_1": "123 N MAIN ST APT 4B",
+                "zip5": "62701",
+                "zip4": "1001",
+                "partner_record_date": "2026-09-01",
+                "_status": "ACTIVE",
+                "_reason_code": None,
+            },
+        ]
+    )
+    out_df, reasons = step_deduplicate(df, level="household")
+    assert reasons == {"DEDUPE_HOUSEHOLD_MERGED": 1}
+    rows = {r["source_row_id"]: r for r in out_df.to_dicts()}
+    assert rows[1]["_status"] == "ACTIVE"
+    assert rows[2]["_status"] == "DUPLICATE"
+    assert rows[2]["_reason_code"] == "DEDUPE_HOUSEHOLD_MERGED"
