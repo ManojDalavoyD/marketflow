@@ -6,7 +6,6 @@ export const ROUTE_ROLES: Record<string, RoleName[]> = {
   '/': ['Admin', 'Data Operations', 'Analyst', 'Read-only'],
   '/upload': ['Admin', 'Data Operations'],
   '/runs': ['Admin', 'Data Operations', 'Analyst', 'Read-only'],
-  '/lineage': ['Admin', 'Data Operations', 'Analyst', 'Read-only'],
   '/approvals': ['Admin', 'Data Operations', 'Analyst'],
   '/suppression': ['Admin', 'Data Operations'],
   '/rules': ['Admin', 'Data Operations', 'Analyst'],

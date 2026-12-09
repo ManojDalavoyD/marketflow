@@ -90,7 +90,7 @@ export function DashboardPage() {
           gap: 16,
         }}
       >
-        <StatCard label="Total Jobs (CSVs)" value={runs.length} subtext={`${completedJobs} completed · ${activeCampaigns} campaigns`} />
+        <StatCard label="Campaign Jobs" value={runs.length} subtext={`${completedJobs} completed · ${activeCampaigns} campaigns`} />
         <StatCard label="Accepted (Mailable)" value={totalMailable.toLocaleString()} accent="success" subtext={`Out of ${totalIn.toLocaleString()} records in`} />
         <StatCard label="Rejected / Filtered" value={totalRejected.toLocaleString()} accent="danger" subtext="Tagged with stage & reason" />
         <StatCard label="Paused (Needs Review)" value={needsReview} accent={needsReview > 0 ? 'warning' : 'primary'} subtext="Threshold stop breaches" />
@@ -128,9 +128,9 @@ export function DashboardPage() {
         )}
       </Card>
 
-      {/* Jobs Table (1 CSV = 1 Job) */}
+      {/* Campaign Jobs Grid */}
       <Card
-        title="Campaign Filtering Jobs (1 CSV = 1 Job)"
+        title="Campaign Jobs"
         action={
           <div style={{ width: 200 }}>
             <Select label="" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
@@ -146,45 +146,95 @@ export function DashboardPage() {
         {loading ? (
           <div style={{ padding: 24, color: 'var(--color-text-secondary)' }}>Loading jobs...</div>
         ) : filteredRuns.length === 0 ? (
-          <EmptyState title="No jobs found" description="Upload a partner CSV/Excel file to start a new filtering job." />
+          <EmptyState title="No jobs found" description="Create a new job by uploading a partner CSV or Excel file." />
         ) : (
-          <div className="mf-table-wrap">
-            <table className="mf-table">
-              <thead>
-                <tr>
-                  <th>Job #</th>
-                  <th>CSV File</th>
-                  <th>Partner</th>
-                  <th>Campaign</th>
-                  <th>Stage</th>
-                  <th>Status</th>
-                  <th>In</th>
-                  <th>Accepted</th>
-                  <th>Rejected</th>
-                  <th>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredRuns.map((r) => (
-                  <tr key={r.id}>
-                    <td style={{ fontWeight: 600 }}>Job #{r.id}</td>
-                    <td style={{ fontWeight: 500 }}>{r.file_name}</td>
-                    <td>{partnerMap[r.partner_id] || `Partner #${r.partner_id}`}</td>
-                    <td>{r.campaign_code}</td>
-                    <td style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>{r.current_step}</td>
-                    <td><StatusBadge status={r.status} /></td>
-                    <td>{r.total_in.toLocaleString()}</td>
-                    <td style={{ color: 'var(--color-success)', fontWeight: 600 }}>{r.total_mailable.toLocaleString()}</td>
-                    <td style={{ color: 'var(--color-danger)', fontWeight: 600 }}>{r.total_rejected.toLocaleString()}</td>
-                    <td>
-                      <Link to={`/runs/${r.id}`} style={{ color: 'var(--color-primary)', fontWeight: 600, textDecoration: 'none' }}>
-                        Open Job →
-                      </Link>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))',
+              gap: 16,
+            }}
+          >
+            {filteredRuns.map((r) => {
+              const errPct = r.total_in > 0 ? ((r.total_rejected / r.total_in) * 100).toFixed(1) : '0.0'
+              return (
+                <Link
+                  key={r.id}
+                  to={`/runs/${r.id}`}
+                  style={{
+                    textDecoration: 'none',
+                    color: 'inherit',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    padding: 16,
+                    backgroundColor: '#FFFFFF',
+                    border: '1px solid var(--color-border)',
+                    borderRadius: 10,
+                    boxShadow: '0 1px 3px rgba(15, 23, 42, 0.06)',
+                    transition: 'box-shadow 200ms ease-in-out, border-color 200ms ease-in-out',
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
+                    <div style={{ minWidth: 0 }}>
+                      <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-primary)' }}>
+                        Job #{r.id} · {partnerMap[r.partner_id] || `Partner #${r.partner_id}`}
+                      </div>
+                      <div
+                        style={{
+                          fontSize: 14,
+                          fontWeight: 600,
+                          color: 'var(--color-text)',
+                          marginTop: 2,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                        title={r.file_name}
+                      >
+                        {r.file_name}
+                      </div>
+                      <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginTop: 2 }}>
+                        {r.campaign_code} · Stage: {r.current_step}
+                      </div>
+                    </div>
+                    <StatusBadge status={r.status} />
+                  </div>
+
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(4, 1fr)',
+                      gap: 8,
+                      paddingTop: 12,
+                      borderTop: '1px solid var(--color-border)',
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>In</div>
+                      <div style={{ fontSize: 14, fontWeight: 600 }}>{r.total_in.toLocaleString()}</div>
+                    </div>
+                    <div>
+                      <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>Accepted</div>
+                      <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--color-success)' }}>
+                        {r.total_mailable.toLocaleString()}
+                      </div>
+                    </div>
+                    <div>
+                      <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>Rejected</div>
+                      <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--color-danger)' }}>
+                        {r.total_rejected.toLocaleString()}
+                      </div>
+                    </div>
+                    <div>
+                      <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>Error %</div>
+                      <div style={{ fontSize: 14, fontWeight: 600 }}>{errPct}%</div>
+                    </div>
+                  </div>
+                </Link>
+              )
+            })}
           </div>
         )}
       </Card>

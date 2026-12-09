@@ -109,14 +109,14 @@ export function UploadPage() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
       <div>
-        <h1>File Intake & Layout Mapping</h1>
+        <h1>Create Campaign Job</h1>
         <p style={{ color: 'var(--color-text-secondary)', fontSize: 13, marginTop: 4 }}>
-          Upload partner CSV/Excel files or configure reusable source-to-canonical column maps
+          Select a partner, upload a prospect file, or configure partner column mapping
         </p>
       </div>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: 24 }}>
-        <Card title="Upload Partner File">
+        <Card title="New Filtering Job">
           <form onSubmit={handleUpload} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <Select label="Partner" value={partnerId} onChange={(e) => setPartnerId(e.target.value)} required>
               {partners.map((p) => (
