@@ -307,6 +307,7 @@ def _seed_baseline_suppression_data(db, acxiom_db=None) -> None:
                 excluded_state="NY",
                 reason="Product not filed with NY Department of Financial Services",
                 is_active=True,
+                created_by_user_id=admin.id,
             )
         )
 
