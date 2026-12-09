@@ -66,6 +66,7 @@ class Run(Base):
     job_suppression_list_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("suppression_lists.id"), nullable=True
     )
+    job_suppression_list_ids: Mapped[list[int]] = mapped_column(JSON, nullable=False, default=list)
 
     status: Mapped[RunStatusEnum] = mapped_column(
         Enum(RunStatusEnum, name="run_status_enum"),

@@ -155,6 +155,7 @@ def _load_active_suppression_map(
     suppress_existing_customers: bool = True,
     suppress_prior_responders: bool = True,
     job_suppression_list_id: int | None = None,
+    job_suppression_list_ids: list[int] | None = None,
 ) -> dict[str, str]:
     target_product = product_code.upper().strip() if product_code else None
     allowed_types = [SuppressionListTypeEnum.DO_NOT_MAIL, SuppressionListTypeEnum.DECEASED]
@@ -175,10 +176,16 @@ def _load_active_suppression_map(
     else:
         query = query.filter(SuppressionList.product_code.is_(None))
     active_lists = query.all()
-    if job_suppression_list_id is not None and all(sl.id != job_suppression_list_id for sl in active_lists):
-        job_sl = db.query(SuppressionList).filter(SuppressionList.id == job_suppression_list_id).first()
-        if job_sl is not None:
-            active_lists.append(job_sl)
+    extra_ids = list(job_suppression_list_ids or [])
+    if job_suppression_list_id is not None and job_suppression_list_id not in extra_ids:
+        extra_ids.append(job_suppression_list_id)
+    seen_ids = {sl.id for sl in active_lists}
+    for jid in extra_ids:
+        if jid not in seen_ids:
+            job_sl = db.query(SuppressionList).filter(SuppressionList.id == jid).first()
+            if job_sl is not None:
+                active_lists.append(job_sl)
+                seen_ids.add(job_sl.id)
     supp_map: dict[str, str] = {}
     for sl in active_lists:
         entries = db.query(SuppressionEntry).filter(SuppressionEntry.list_id == sl.id).all()
@@ -523,6 +530,7 @@ def execute_pipeline_for_run(
         suppress_existing_customers=run.suppress_existing_customers,
         suppress_prior_responders=run.suppress_prior_responders,
         job_suppression_list_id=run.job_suppression_list_id,
+        job_suppression_list_ids=run.job_suppression_list_ids,
     )
     excl_states = _load_excluded_states(db, run.product_code)
     df, supp_reasons = step_suppress(df, supp_map, excl_states)
@@ -712,6 +720,7 @@ def create_run_from_bytes(
     suppress_prior_responders: bool = True,
     rule_set_id: int | None = None,
     job_suppression_list_id: int | None = None,
+    job_suppression_list_ids: list[int] | None = None,
 ) -> Run:
     """Persist raw file untouched and create a Run record."""
     store = storage or get_storage_backend()
@@ -731,6 +740,7 @@ def create_run_from_bytes(
         suppress_existing_customers=suppress_existing_customers,
         suppress_prior_responders=suppress_prior_responders,
         job_suppression_list_id=job_suppression_list_id,
+        job_suppression_list_ids=job_suppression_list_ids or [],
         created_by_user_id=actor.id if actor else None,
     )
     db.add(run)
