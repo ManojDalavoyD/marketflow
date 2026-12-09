@@ -19,7 +19,7 @@ export function PartnersPage() {
   const [partners, setPartners] = useState<PartnerRow[]>([])
   const [code, setCode] = useState('BANK_NEW')
   const [name, setName] = useState('New Partner Credit Union')
-  const [email, setEmail] = useState('ops@partner.com')
+  const [email, setEmail] = useState('dalavoymanoj610@gmail.com')
   const [cronExpr, setCronExpr] = useState('0 6 * * 1')
 
   function load() {
@@ -64,7 +64,14 @@ export function PartnersPage() {
           >
             <Input label="Partner Code" value={code} onChange={(e) => setCode(e.target.value)} required />
             <Input label="Partner Name" value={name} onChange={(e) => setName(e.target.value)} required />
-            <Input label="Contact Email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} />
+            <Input
+            label="Partner Contact Email *"
+            type="email"
+            placeholder="partner-ops@bank.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+          />
             <Input label="Delivery Cron" value={cronExpr} onChange={(e) => setCronExpr(e.target.value)} />
             <Button type="submit">Onboard Partner</Button>
           </form>

@@ -171,11 +171,11 @@ def reset_and_populate() -> None:
         admin = db.query(User).filter_by(role=RoleEnum.ADMIN).first() or db.query(User).first()
         assert admin is not None
 
-        # 3. Ensure 3 realistic partner banks & layouts exist
+        # 3. Ensure 3 realistic partner banks & layouts exist (using SES-verified email for demo)
         partner_specs = [
-            ("BANK_A", "First Horizon Bank", "feeds@banka.com", "partners/bank_a/inbox/", "0 6 * * 1"),
-            ("BANK_B", "Midwest Credit Union", "data@midwestcu.com", "partners/bank_b/inbox/", "0 7 * * 2"),
-            ("BANK_C", "Pacific Coast Bank", "ops@pacificcoast.com", "partners/bank_c/inbox/", "0 8 * * 3"),
+            ("BANK_A", "First Horizon Bank", "dalavoymanoj610@gmail.com", "partners/bank_a/inbox/", "0 6 * * 1"),
+            ("BANK_B", "Midwest Credit Union", "dalavoymanoj610@gmail.com", "partners/bank_b/inbox/", "0 7 * * 2"),
+            ("BANK_C", "Pacific Coast Bank", "dalavoymanoj610@gmail.com", "partners/bank_c/inbox/", "0 8 * * 3"),
         ]
         for code, pname, email, prefix, cron in partner_specs:
             p = db.query(Partner).filter_by(code=code).first()
@@ -189,6 +189,10 @@ def reset_and_populate() -> None:
                 )
                 db.add(p)
                 db.flush()
+            else:
+                p.contact_email = email
+        for existing_p in db.query(Partner).all():
+            existing_p.contact_email = "dalavoymanoj610@gmail.com"
             if db.query(PartnerLayout).filter_by(partner_id=p.id, is_active=True).count() == 0:
                 db.add(
                     PartnerLayout(

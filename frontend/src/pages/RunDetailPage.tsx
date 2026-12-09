@@ -153,11 +153,19 @@ export function RunDetailPage() {
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           {run.status === 'NEEDS_REVIEW' && user?.role !== 'Read-only' && (
             <>
-              <Button onClick={() => setReviewAction('approve')}>Request Override Approval</Button>
+              <Button onClick={() => setReviewAction('approve')}>Override Threshold &amp; Continue</Button>
               <Button variant="danger" onClick={() => setReviewAction('reject')}>
-                Reject to Partner
+                Reject File &amp; Email Partner
               </Button>
             </>
+          )}
+          {(run.status === 'COMPLETED' || run.status === 'REJECTED_BY_REVIEW') && (
+            <Button
+              variant="secondary"
+              onClick={() => downloadFile(`/api/v1/runs/${run.id}/download/certificate`, `marketflow_certificate_job_${run.id}.pdf`)}
+            >
+              <Download size={15} /> Download PDF Certificate
+            </Button>
           )}
           {run.status === 'COMPLETED' && (
             <>
@@ -370,15 +378,28 @@ export function RunDetailPage() {
 
       <Modal
         open={reviewAction !== null}
-        title={reviewAction === 'approve' ? 'Request Tolerance Override Approval' : 'Reject Job to Partner'}
+        title={
+          reviewAction === 'approve'
+            ? 'Override Tolerance Threshold & Continue'
+            : 'Reject File & Email Partner'
+        }
         onClose={() => setReviewAction(null)}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div style={{ fontSize: 13, color: 'var(--color-text-secondary)', lineHeight: 1.5 }}>
+            {reviewAction === 'approve'
+              ? `Overriding ${stoppedStep?.tolerance_detail || 'the breached threshold'} will submit this job for second-person approval in Approvals to resume from ${stoppedStep ? (STAGE_LABELS[stoppedStep.step_name] || stoppedStep.step_name) : run.current_step}.`
+              : `Rejecting will halt Job #${run.id} (${droppedSoFar} dropped records so far) and send a detailed rejection email with stage counts and your reason to the partner's contact email.`}
+          </div>
           <div className="mf-field">
-            <label className="mf-label">Review Comment *</label>
+            <label className="mf-label">Detailed Reason / Comment *</label>
             <textarea
               className="mf-textarea"
-              placeholder="Explain why this job should proceed or be returned to partner..."
+              placeholder={
+                reviewAction === 'approve'
+                  ? 'Explain why this threshold breach is acceptable to override and continue...'
+                  : 'Explain the exact data quality issue so the partner can fix and re-send...'
+              }
               value={comment}
               onChange={(e) => setComment(e.target.value)}
             />

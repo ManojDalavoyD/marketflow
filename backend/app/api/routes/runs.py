@@ -7,6 +7,8 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.api.deps import check_partner_access, get_accessible_partner_ids, require_roles
 from app.db.session import get_db
+from app.models.dbm import DbmJobReport
+from app.models.partner import Partner
 from app.models.rules import RuleSet, RuleSetStatusEnum, ToleranceRule
 from app.models.run import Run
 from app.models.suppression import (
@@ -17,6 +19,7 @@ from app.models.suppression import (
 )
 from app.models.user import RoleEnum, User
 from app.schemas.run import RunResponse, RunReviewAction
+from app.services.certificate_service import generate_run_certificate_pdf
 from app.services.rules_service import DEFAULT_RULE_CONFIG
 from app.services.run_service import (
     create_run_from_bytes,
@@ -246,6 +249,42 @@ def review_paused_run(
         action=payload.action,
         comment=payload.comment,
         actor=current_user,
+    )
+
+
+@router.get("/{run_id}/download/certificate")
+def download_run_certificate(
+    run_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST, RoleEnum.READ_ONLY)
+    ),
+) -> Response:
+    """Download a PDF Compliance & Audit Certificate for a Run."""
+    run = (
+        db.query(Run)
+        .options(joinedload(Run.step_metrics))
+        .filter(Run.id == run_id)
+        .first()
+    )
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    check_partner_access(current_user, run.partner_id)
+
+    partner = db.query(Partner).filter(Partner.id == run.partner_id).first()
+    rule_set = db.query(RuleSet).filter(RuleSet.id == run.rule_set_id).first() if run.rule_set_id else None
+    dbm_report = db.query(DbmJobReport).filter(DbmJobReport.run_id == run.id).first()
+
+    pdf_bytes = generate_run_certificate_pdf(
+        run=run,
+        partner=partner,
+        rule_set=rule_set,
+        dbm_report=dbm_report,
+    )
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="marketflow_certificate_job_{run.id}.pdf"'},
     )
 
 

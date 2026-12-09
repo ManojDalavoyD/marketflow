@@ -25,6 +25,8 @@ export function RulesSandboxPage() {
   const { notify } = useToast()
   const today = new Date().toISOString().slice(0, 10)
   const [ruleSets, setRuleSets] = useState<RuleSetItem[]>([])
+  const [partners, setPartners] = useState<Array<{ id: number; code: string; name: string }>>([])
+  const [partnerId, setPartnerId] = useState('')
   const [name, setName] = useState('Standard Rules v2')
   const [effectiveFrom, setEffectiveFrom] = useState(today)
   const [dedupeLevel, setDedupeLevel] = useState<'household' | 'individual'>('household')
@@ -35,6 +37,9 @@ export function RulesSandboxPage() {
 
   function load() {
     apiRequest<RuleSetItem[]>('/api/v1/rules/rule-sets').then(setRuleSets)
+    apiRequest<Array<{ id: number; code: string; name: string }>>('/api/v1/partners')
+      .then(setPartners)
+      .catch(() => setPartners([]))
   }
 
   useEffect(load, [])
@@ -46,6 +51,7 @@ export function RulesSandboxPage() {
         method: 'POST',
         body: JSON.stringify({
           name,
+          partner_id: partnerId ? Number(partnerId) : null,
           effective_from: effectiveFrom,
           config: { deduplication: { level: dedupeLevel } },
           tolerances: [
@@ -91,6 +97,14 @@ export function RulesSandboxPage() {
         <Card title="Create RuleSet & Tolerance Version">
           <form onSubmit={createRules} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <Input label="RuleSet Name" value={name} onChange={(e) => setName(e.target.value)} required />
+            <Select label="Partner Scope" value={partnerId} onChange={(e) => setPartnerId(e.target.value)}>
+              <option value="">Global (All Partners)</option>
+              {partners.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} ({p.code})
+                </option>
+              ))}
+            </Select>
             <Input
               label="Effective From (past dates disabled)"
               type="date"
