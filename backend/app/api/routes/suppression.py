@@ -43,10 +43,16 @@ def upload_suppression_list(
         .scalar()
         or 0
     )
+    norm_product = (
+        payload.product_code.upper().strip()
+        if payload.product_code and payload.product_code.strip()
+        else None
+    )
     supp_list = SuppressionList(
         list_type=payload.list_type,
         version=max_ver + 1,
         name=payload.name,
+        product_code=norm_product,
         status=SuppressionStatusEnum.PENDING_APPROVAL,
         record_count=len(payload.entries),
         uploaded_by_user_id=current_user.id,

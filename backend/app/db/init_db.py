@@ -1,5 +1,7 @@
 from datetime import date
 
+from sqlalchemy import inspect, text
+
 from app.core.security import hash_password
 from app.db.base import Base
 from app.db.session import SessionLocal, engine
@@ -19,14 +21,26 @@ from app.models.reference import (
 )
 from app.models.rules import RuleSet, RuleSetStatusEnum, ToleranceRule  # noqa: F401
 from app.models.run import RecordLineage, Run, RunStepMetric  # noqa: F401
-from app.models.suppression import StateProductExclusion, SuppressionEntry, SuppressionList  # noqa: F401
+from app.models.suppression import (
+    StateProductExclusion,
+    SuppressionEntry,
+    SuppressionList,
+    SuppressionListTypeEnum,
+    SuppressionStatusEnum,
+)
 from app.models.user import RoleEnum, User
 from app.services.rules_service import DEFAULT_RULE_CONFIG
 
 
 def init_db() -> None:
-    """Create all database tables."""
+    """Create all database tables and apply lightweight additive column migrations."""
     Base.metadata.create_all(bind=engine)
+    inspector = inspect(engine)
+    if "suppression_lists" in inspector.get_table_names():
+        cols = {c["name"] for c in inspector.get_columns("suppression_lists")}
+        if "product_code" not in cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE suppression_lists ADD COLUMN product_code VARCHAR(64)"))
 
 
 def seed_initial_data() -> None:
@@ -104,6 +118,7 @@ def seed_initial_data() -> None:
             db.commit()
 
         _seed_us_postal_reference_data(db)
+        _seed_baseline_suppression_data(db)
     finally:
         db.close()
 
@@ -184,6 +199,76 @@ def _seed_us_postal_reference_data(db) -> None:
                 new_zip5=new_z5,
                 new_zip4=new_z4,
                 move_date=mdate,
+            )
+        )
+    db.commit()
+
+
+def _seed_baseline_suppression_data(db) -> None:
+    """Seed baseline suppression lists (all 4 types) and regulatory state exclusions if empty."""
+    admin = db.query(User).filter_by(role=RoleEnum.ADMIN).first() or db.query(User).first()
+    if admin is None:
+        return
+
+    if db.query(SuppressionList).count() == 0:
+        baseline_lists = [
+            (
+                SuppressionListTypeEnum.DO_NOT_MAIL,
+                "DMA & Internal Opt-Out Registry v1",
+                None,
+                [("JANE", "DOE", "99 ELM ST", "60601", "Consumer mail opt-out")],
+            ),
+            (
+                SuppressionListTypeEnum.DECEASED,
+                "SSA Death Master File Feed v1",
+                None,
+                [("ARTHUR", "PENDLETON", "1600 PENNSYLVANIA AVE NW", "20500", "SSA DMF match")],
+            ),
+            (
+                SuppressionListTypeEnum.EXISTING_CUSTOMER,
+                "Active TERM_LIFE Policyholders v1",
+                "TERM_LIFE",
+                [("ELENA", "REYES", "4200 SUNSET BLVD STE 300", "90028", "Active TERM_LIFE policyholder")],
+            ),
+            (
+                SuppressionListTypeEnum.PRIOR_RESPONDER,
+                "90-Day Prior Responders (TERM_LIFE) v1",
+                "TERM_LIFE",
+                [("ROBERT", "MILLER", "200 WOODWARD AVE", "48226", "Responded within 90 days")],
+            ),
+        ]
+        for ltype, name, prod, entries in baseline_lists:
+            sl = SuppressionList(
+                list_type=ltype,
+                version=1,
+                name=name,
+                product_code=prod,
+                status=SuppressionStatusEnum.ACTIVE,
+                record_count=len(entries),
+                uploaded_by_user_id=admin.id,
+            )
+            db.add(sl)
+            db.flush()
+            for fn, ln, addr, zip5, reason in entries:
+                db.add(
+                    SuppressionEntry(
+                        list_id=sl.id,
+                        match_key=f"{fn}|{ln}|{addr}|{zip5}",
+                        std_first_name=fn,
+                        std_last_name=ln,
+                        std_address_line_1=addr,
+                        zip5=zip5,
+                        reason_detail=reason,
+                    )
+                )
+
+    if db.query(StateProductExclusion).count() == 0:
+        db.add(
+            StateProductExclusion(
+                product_code="TERM_LIFE_A",
+                excluded_state="NY",
+                reason="Product not filed with NY Department of Financial Services",
+                is_active=True,
             )
         )
     db.commit()

@@ -52,6 +52,7 @@ class SuppressionEntryItem(BaseModel):
 class SuppressionListCreate(BaseModel):
     list_type: SuppressionListTypeEnum
     name: str = Field(min_length=2, max_length=128)
+    product_code: str | None = Field(default=None, max_length=64)
     entries: list[SuppressionEntryItem] = Field(min_length=1)
 
 
@@ -62,6 +63,7 @@ class SuppressionListResponse(BaseModel):
     list_type: SuppressionListTypeEnum
     version: int
     name: str
+    product_code: str | None = None
     status: SuppressionStatusEnum
     record_count: int
     created_at: datetime
