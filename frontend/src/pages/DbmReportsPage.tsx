@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { apiRequest } from '../api/client'
 import { Button, Card, EmptyState, StatCard, StatusBadge, useToast } from '../components/ui'
 import { canVerifyDbmReport } from '../config/rbac'
@@ -75,6 +75,7 @@ export function DbmReportsPage() {
   const [selected, setSelected] = useState<DbmReportDetail | null>(null)
   const [notes, setNotes] = useState('')
   const [loading, setLoading] = useState(true)
+  const detailRef = useRef<HTMLDivElement | null>(null)
 
   function loadReports() {
     setLoading(true)
@@ -82,17 +83,20 @@ export function DbmReportsPage() {
       .then((data) => {
         setReports(data)
         if (data.length > 0 && !selected) {
-          openDetail(data[0].run_id)
+          openDetail(data[0].run_id, false)
         }
       })
       .finally(() => setLoading(false))
   }
 
-  function openDetail(runId: number) {
+  function openDetail(runId: number, scroll = true) {
     apiRequest<DbmReportDetail>(`/api/v1/dbm/reports/${runId}`)
       .then((d) => {
         setSelected(d)
         setNotes(d.verification_notes || '')
+        if (scroll) {
+          setTimeout(() => detailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50)
+        }
       })
       .catch((err) => notify('error', err instanceof Error ? err.message : 'Failed to load DBM report'))
   }
@@ -207,7 +211,7 @@ export function DbmReportsPage() {
       </Card>
 
       {selected && (
-        <>
+        <div ref={detailRef} style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
           <Card
             title={`Run #${selected.run_id} — Stage-by-Stage Filtering & Rejection Reasons`}
             action={<StatusBadge status={selected.verification_status} />}
@@ -319,7 +323,7 @@ export function DbmReportsPage() {
               </table>
             </div>
           </Card>
-        </>
+        </div>
       )}
     </div>
   )
