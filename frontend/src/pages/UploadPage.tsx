@@ -54,14 +54,19 @@ export function UploadPage() {
   const [dedupeLevel, setDedupeLevel] = useState<'household' | 'individual'>('household')
   const [maxMailQty, setMaxMailQty] = useState('')
 
-  // AWS-style Suppression selector (existing vs new; global DNM/Deceased always ON)
-  const [suppMode, setSuppMode] = useState<'existing' | 'new'>('existing')
+  // Job Suppression selector (global DNM/Deceased always ON + active lists + unlimited job-only DB/CSV/Manual lists)
+  interface JobOnlySuppDraft {
+    key: number
+    listType: 'EXISTING_CUSTOMER' | 'PRIOR_RESPONDER'
+    sourceMode: 'database' | 'csv' | 'entries'
+    name: string
+    file: File | null
+    entriesText: string
+  }
   const [suppressExisting, setSuppressExisting] = useState(true)
   const [suppressPrior, setSuppressPrior] = useState(true)
-  const [selectedSuppId, setSelectedSuppId] = useState('')
-  const [newSuppType, setNewSuppType] = useState<'EXISTING_CUSTOMER' | 'PRIOR_RESPONDER'>('EXISTING_CUSTOMER')
-  const [newSuppName, setNewSuppName] = useState('Job Custom Suppression')
-  const [newSuppEntries, setNewSuppEntries] = useState('')
+  const [selectedActiveSuppIds, setSelectedActiveSuppIds] = useState<number[]>([])
+  const [jobOnlySupps, setJobOnlySupps] = useState<JobOnlySuppDraft[]>([])
   const [file, setFile] = useState<File | null>(null)
   const [uploading, setUploading] = useState(false)
 
@@ -134,24 +139,36 @@ export function UploadPage() {
           }),
         )
       }
-      if (suppMode === 'existing' && selectedSuppId) {
-        fd.append('job_suppression_list_id', selectedSuppId)
-      } else if (suppMode === 'new' && newSuppEntries.trim()) {
-        const parsedEntries = newSuppEntries
-          .split('\n')
-          .map((l) => l.trim())
-          .filter(Boolean)
-          .map((l) => {
-            const [fn, ln, addr, zip5] = l.split(',').map((s) => s.trim())
-            return { std_first_name: fn, std_last_name: ln, std_address_line_1: addr, zip5 }
-          })
-          .filter((e) => e.std_first_name && e.std_last_name && e.std_address_line_1 && e.zip5)
-        if (parsedEntries.length > 0) {
-          fd.append(
-            'job_suppression_json',
-            JSON.stringify({ list_type: newSuppType, name: newSuppName, entries: parsedEntries }),
-          )
+      const extraSuppIds: number[] = [...selectedActiveSuppIds]
+      for (const draft of jobOnlySupps) {
+        if (draft.sourceMode === 'csv' && !draft.file) {
+          notify('error', `Please attach a CSV file for job-only suppression "${draft.name}".`)
+          setUploading(false)
+          return
         }
+        if (draft.sourceMode === 'entries' && !draft.entriesText.trim()) {
+          notify('error', `Please enter at least one line for job-only suppression "${draft.name}".`)
+          setUploading(false)
+          return
+        }
+        const sfd = new FormData()
+        sfd.append('list_type', draft.listType)
+        sfd.append('name', draft.name || `Job-Only ${draft.listType}`)
+        sfd.append('source_mode', draft.sourceMode)
+        if (productCode.trim()) sfd.append('product_code', productCode.trim().toUpperCase())
+        if (draft.sourceMode === 'csv' && draft.file) {
+          sfd.append('file', draft.file)
+        } else if (draft.sourceMode === 'entries') {
+          sfd.append('entries_text', draft.entriesText)
+        }
+        const created = await apiRequest<{ id: number }>('/api/v1/suppression/job-only', {
+          method: 'POST',
+          body: sfd,
+        })
+        extraSuppIds.push(created.id)
+      }
+      if (extraSuppIds.length > 0) {
+        fd.append('job_suppression_list_ids_json', JSON.stringify(extraSuppIds))
       }
       fd.append('file', file)
       const run = await apiRequest<{ id: number; status: string }>('/api/v1/runs/upload', {
@@ -269,70 +286,216 @@ export function UploadPage() {
                 backgroundColor: 'var(--color-bg)',
                 display: 'flex',
                 flexDirection: 'column',
-                gap: 8,
+                gap: 10,
               }}
             >
               <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
                 Global Compliance (DO_NOT_MAIL &amp; DECEASED): <strong>Always Active</strong>
               </div>
-              <Select
-                label="Job Suppression Lists"
-                value={suppMode}
-                onChange={(e) => setSuppMode(e.target.value as 'existing' | 'new')}
-              >
-                <option value="existing">Use existing suppression lists</option>
-                <option value="new">Create new suppression list for this job</option>
-              </Select>
-              {suppMode === 'existing' ? (
-                <>
-                  <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={suppressExisting}
-                      onChange={(e) => setSuppressExisting(e.target.checked)}
-                    />
-                    Apply Existing Customer suppression (product-scoped)
-                  </label>
-                  <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-                    <input
-                      type="checkbox"
-                      checked={suppressPrior}
-                      onChange={(e) => setSuppressPrior(e.target.checked)}
-                    />
-                    Apply Prior Responder suppression (product-scoped)
-                  </label>
-                  <Select
-                    label="Optional Specific Active List"
-                    value={selectedSuppId}
-                    onChange={(e) => setSelectedSuppId(e.target.value)}
-                  >
-                    <option value="">All matching active lists</option>
-                    {suppLists.map((s) => (
-                      <option key={s.id} value={s.id}>
-                        #{s.id} · {s.list_type} — {s.name} ({s.product_code || 'Global'})
-                      </option>
-                    ))}
-                  </Select>
-                </>
-              ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <Select
-                    label="Suppression Type"
-                    value={newSuppType}
-                    onChange={(e) => setNewSuppType(e.target.value as 'EXISTING_CUSTOMER' | 'PRIOR_RESPONDER')}
-                  >
-                    <option value="EXISTING_CUSTOMER">EXISTING_CUSTOMER</option>
-                    <option value="PRIOR_RESPONDER">PRIOR_RESPONDER</option>
-                  </Select>
-                  <Input label="List Name" value={newSuppName} onChange={(e) => setNewSuppName(e.target.value)} />
-                  <Input
-                    label="Entries (FIRST,LAST,ADDRESS,ZIP5)"
-                    placeholder="ELENA,REYES,4200 SUNSET BLVD STE 300,90028"
-                    value={newSuppEntries}
-                    onChange={(e) => setNewSuppEntries(e.target.value)}
-                  />
+              <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={suppressExisting}
+                  onChange={(e) => setSuppressExisting(e.target.checked)}
+                />
+                Apply Existing Customer suppression (product-scoped)
+              </label>
+              <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={suppressPrior}
+                  onChange={(e) => setSuppressPrior(e.target.checked)}
+                />
+                Apply Prior Responder suppression (product-scoped)
+              </label>
+
+              {suppLists.filter((s) => s.list_type === 'EXISTING_CUSTOMER' || s.list_type === 'PRIOR_RESPONDER').length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <div style={{ fontSize: 12, fontWeight: 500, color: 'var(--color-text-primary)' }}>
+                    Optional Specific Active Lists (multi-select)
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 110, overflowY: 'auto' }}>
+                    {suppLists
+                      .filter((s) => s.list_type === 'EXISTING_CUSTOMER' || s.list_type === 'PRIOR_RESPONDER')
+                      .map((s) => {
+                        const checked = selectedActiveSuppIds.includes(s.id)
+                        return (
+                          <label
+                            key={s.id}
+                            style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setSelectedActiveSuppIds((prev) =>
+                                  checked ? prev.filter((id) => id !== s.id) : [...prev, s.id],
+                                )
+                              }
+                            />
+                            #{s.id} · {s.list_type} — {s.name} ({s.product_code || 'Global'})
+                          </label>
+                        )
+                      })}
+                  </div>
                 </div>
               )}
+
+              <div
+                style={{
+                  borderTop: '1px solid var(--color-border)',
+                  paddingTop: 10,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-text-primary)' }}>
+                    Job-Only Suppressions (Isolated to This Job)
+                  </span>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() =>
+                      setJobOnlySupps((prev) => [
+                        ...prev,
+                        {
+                          key: Date.now() + prev.length,
+                          listType: 'EXISTING_CUSTOMER',
+                          sourceMode: 'database',
+                          name: `Job Suppression #${prev.length + 1}`,
+                          file: null,
+                          entriesText: '',
+                        },
+                      ])
+                    }
+                  >
+                    + Add Suppression List
+                  </Button>
+                </div>
+
+                {jobOnlySupps.length === 0 ? (
+                  <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+                    Optional: add one or more job-only Existing Customer / Prior Responder lists (pulled from LBG CRM DB, CSV upload, or manual lines).
+                  </div>
+                ) : (
+                  jobOnlySupps.map((draft, idx) => (
+                    <div
+                      key={draft.key}
+                      style={{
+                        padding: 10,
+                        borderRadius: 6,
+                        border: '1px solid var(--color-border)',
+                        backgroundColor: 'var(--color-surface)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontSize: 12, fontWeight: 600 }}>Job-Only List #{idx + 1}</span>
+                        <button
+                          type="button"
+                          onClick={() => setJobOnlySupps((prev) => prev.filter((item) => item.key !== draft.key))}
+                          style={{
+                            fontSize: 12,
+                            color: 'var(--color-danger)',
+                            background: 'transparent',
+                            border: 'none',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                        <Select
+                          label="Suppression Type"
+                          value={draft.listType}
+                          onChange={(e) =>
+                            setJobOnlySupps((prev) =>
+                              prev.map((item) =>
+                                item.key === draft.key
+                                  ? { ...item, listType: e.target.value as 'EXISTING_CUSTOMER' | 'PRIOR_RESPONDER' }
+                                  : item,
+                              ),
+                            )
+                          }
+                        >
+                          <option value="EXISTING_CUSTOMER">EXISTING_CUSTOMER</option>
+                          <option value="PRIOR_RESPONDER">PRIOR_RESPONDER</option>
+                        </Select>
+                        <Select
+                          label="Source"
+                          value={draft.sourceMode}
+                          onChange={(e) =>
+                            setJobOnlySupps((prev) =>
+                              prev.map((item) =>
+                                item.key === draft.key
+                                  ? { ...item, sourceMode: e.target.value as 'database' | 'csv' | 'entries' }
+                                  : item,
+                              ),
+                            )
+                          }
+                        >
+                          <option value="database">Pull from LBG CRM RDS (Database)</option>
+                          <option value="csv">Upload CSV File</option>
+                          <option value="entries">Manual Entries</option>
+                        </Select>
+                      </div>
+                      <Input
+                        label="List Name"
+                        value={draft.name}
+                        onChange={(e) =>
+                          setJobOnlySupps((prev) =>
+                            prev.map((item) => (item.key === draft.key ? { ...item, name: e.target.value } : item)),
+                          )
+                        }
+                      />
+                      {draft.sourceMode === 'database' && (
+                        <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+                          Pulls matching <strong>{draft.listType}</strong> records for product{' '}
+                          <strong>{productCode || 'ALL'}</strong> from LBG CRM RDS for this job only.
+                        </div>
+                      )}
+                      {draft.sourceMode === 'csv' && (
+                        <div className="mf-field">
+                          <label className="mf-label">Suppression CSV (FIRST_NAME,LAST_NAME,ADDRESS_LINE_1,ZIP5)</label>
+                          <input
+                            type="file"
+                            accept=".csv"
+                            onChange={(e) => {
+                              const picked = e.target.files?.[0] || null
+                              setJobOnlySupps((prev) =>
+                                prev.map((item) => (item.key === draft.key ? { ...item, file: picked } : item)),
+                              )
+                            }}
+                          />
+                        </div>
+                      )}
+                      {draft.sourceMode === 'entries' && (
+                        <div className="mf-field">
+                          <label className="mf-label">Entries (one per line: FIRST,LAST,ADDRESS,ZIP5)</label>
+                          <textarea
+                            className="mf-textarea"
+                            rows={3}
+                            placeholder="ELENA,REYES,4200 SUNSET BLVD STE 300,90028"
+                            value={draft.entriesText}
+                            onChange={(e) =>
+                              setJobOnlySupps((prev) =>
+                                prev.map((item) =>
+                                  item.key === draft.key ? { ...item, entriesText: e.target.value } : item,
+                                ),
+                              )
+                            }
+                          />
+                        </div>
+                      )}
+                    </div>
+                  ))
+                )}
+              </div>
             </div>
             <FileDropzone file={file} onFileSelect={setFile} />
             <Button type="submit" loading={uploading}>

@@ -318,3 +318,185 @@ def test_sync_suppression_from_acxiom_and_crm_rds(
     assert crm_res.status_code == 201
     assert crm_res.json()["source_system"] == "LBG_CRM"
     assert crm_res.json()["product_code"] == "TERM_LIFE"
+
+
+def test_multi_job_only_suppression_db_and_csv_isolated_to_run(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    import json
+    from datetime import date
+
+    from app.models.partner import Partner, PartnerLayout
+    from app.models.reference import (
+        ReferenceDatasetStatusEnum,
+        ReferenceDatasetTypeEnum,
+    )
+    from app.models.rules import RuleSet, RuleSetStatusEnum
+    from app.models.suppression import CrmCustomerFeed, SuppressionListTypeEnum
+
+    user = _seed_user(db_session, "jobsupp@lbg.com", RoleEnum.DATA_OPS)
+    partner = Partner(
+        code="BANK_JOBSUPP",
+        name="Job Supp Bank",
+        contact_email="ops@bank.com",
+        s3_landing_prefix="landing/bank_jobsupp/",
+    )
+    db_session.add(partner)
+    db_session.flush()
+    db_session.add(
+        PartnerLayout(
+            partner_id=partner.id,
+            name="Standard",
+            version=1,
+            is_active=True,
+            created_by_user_id=user.id,
+            column_map={
+                "ID": "external_customer_id",
+                "FNAME": "first_name",
+                "LNAME": "last_name",
+                "ADDR1": "address_line_1",
+                "CITY": "city",
+                "ST": "state",
+                "ZIP": "zip",
+                "DOB": "dob",
+            },
+        )
+    )
+    db_session.add(
+        RuleSet(
+            name="Permissive Rules",
+            version=1,
+            effective_from=date(2025, 1, 1),
+            status=RuleSetStatusEnum.ACTIVE,
+            config={"min_age": 18, "max_age": 90, "required_fields": ["first_name", "last_name", "address_line_1", "city", "state", "zip", "dob"]},
+            created_by_user_id=user.id,
+        )
+    )
+    ref_ds = ReferenceDataset(
+        dataset_type=ReferenceDatasetTypeEnum.ADDRESS_CASS,
+        version=1,
+        name="Test CASS",
+        record_count=3,
+        status=ReferenceDatasetStatusEnum.ACTIVE,
+        uploaded_by_user_id=user.id,
+    )
+    db_session.add(ref_ds)
+    db_session.flush()
+    db_session.add_all(
+        [
+            AddressReference(
+                dataset_id=ref_ds.id,
+                std_address_line_1="789 PINE RD",
+                std_city="CHICAGO",
+                std_state="IL",
+                zip5="60601",
+                zip4="1001",
+            ),
+            AddressReference(
+                dataset_id=ref_ds.id,
+                std_address_line_1="100 OAK ST",
+                std_city="CHICAGO",
+                std_state="IL",
+                zip5="60602",
+                zip4="1002",
+            ),
+            AddressReference(
+                dataset_id=ref_ds.id,
+                std_address_line_1="200 MAPLE AVE",
+                std_city="CHICAGO",
+                std_state="IL",
+                zip5="60603",
+                zip4="1003",
+            ),
+        ]
+    )
+    db_session.add(
+        CrmCustomerFeed(
+            list_type=SuppressionListTypeEnum.EXISTING_CUSTOMER,
+            product_code="TERM_LIFE",
+            std_first_name="MARY",
+            std_last_name="JONES",
+            std_address_line_1="789 PINE RD",
+            zip5="60601",
+            reason_detail="CRM Existing Policy",
+        )
+    )
+    db_session.commit()
+
+    token = _login(client, "jobsupp@lbg.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # 1. Job-only DB pull (EXISTING_CUSTOMER)
+    db_supp_res = client.post(
+        "/api/v1/suppression/job-only",
+        headers=headers,
+        data={
+            "list_type": "EXISTING_CUSTOMER",
+            "name": "Job CRM Pull",
+            "source_mode": "database",
+            "product_code": "TERM_LIFE",
+        },
+    )
+    assert db_supp_res.status_code == 201
+    assert db_supp_res.json()["status"] == "ARCHIVED"
+    assert db_supp_res.json()["record_count"] == 1
+
+    # 2. Job-only CSV upload (PRIOR_RESPONDER)
+    supp_csv = b"FIRST_NAME,LAST_NAME,ADDRESS_LINE_1,ZIP5\nBOB,MILLER,100 OAK ST,60602\n"
+    csv_supp_res = client.post(
+        "/api/v1/suppression/job-only",
+        headers=headers,
+        data={
+            "list_type": "PRIOR_RESPONDER",
+            "name": "Job Responder CSV",
+            "source_mode": "csv",
+            "product_code": "TERM_LIFE",
+        },
+        files={"file": ("resp.csv", supp_csv, "text/csv")},
+    )
+    assert csv_supp_res.status_code == 201
+    assert csv_supp_res.json()["status"] == "ARCHIVED"
+    assert csv_supp_res.json()["record_count"] == 1
+
+    lead_csv = (
+        b"ID,FNAME,LNAME,ADDR1,CITY,ST,ZIP,DOB\n"
+        b"1,Mary,Jones,789 Pine Road,Chicago,IL,60601,1985-03-15\n"
+        b"2,Bob,Miller,100 Oak Street,Chicago,IL,60602,1982-04-20\n"
+        b"3,Alice,Clark,200 Maple Avenue,Chicago,IL,60603,1988-06-10\n"
+    )
+
+    # Run 1 attaches both job-only suppression lists -> 2 suppressed, 1 mailable
+    run1_res = client.post(
+        "/api/v1/runs/upload",
+        headers=headers,
+        data={
+            "partner_id": str(partner.id),
+            "campaign_code": "CAMP_JOB_1",
+            "product_code": "TERM_LIFE",
+            "received_date": date.today().isoformat(),
+            "job_suppression_list_ids_json": json.dumps([db_supp_res.json()["id"], csv_supp_res.json()["id"]]),
+        },
+        files={"file": ("leads.csv", lead_csv, "text/csv")},
+    )
+    assert run1_res.status_code == 201
+    assert set(run1_res.json()["job_suppression_list_ids"]) == {
+        db_supp_res.json()["id"],
+        csv_supp_res.json()["id"],
+    }
+    assert run1_res.json()["total_mailable"] == 1
+
+    # Run 2 does NOT attach them -> job-only lists are isolated and do NOT suppress Run 2
+    run2_res = client.post(
+        "/api/v1/runs/upload",
+        headers=headers,
+        data={
+            "partner_id": str(partner.id),
+            "campaign_code": "CAMP_JOB_2",
+            "product_code": "TERM_LIFE",
+            "received_date": date.today().isoformat(),
+        },
+        files={"file": ("leads2.csv", lead_csv, "text/csv")},
+    )
+    assert run2_res.status_code == 201
+    assert run2_res.json()["total_mailable"] == 3

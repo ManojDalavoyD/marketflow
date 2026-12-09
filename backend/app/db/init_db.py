@@ -74,6 +74,8 @@ def init_db() -> None:
                 conn.execute(text("ALTER TABLE runs ADD COLUMN suppress_prior_responders BOOLEAN NOT NULL DEFAULT TRUE"))
             if "job_suppression_list_id" not in run_cols:
                 conn.execute(text("ALTER TABLE runs ADD COLUMN job_suppression_list_id INTEGER"))
+            if "job_suppression_list_ids" not in run_cols:
+                conn.execute(text("ALTER TABLE runs ADD COLUMN job_suppression_list_ids JSON NOT NULL DEFAULT '[]'"))
 
 
 def seed_initial_data() -> None:

@@ -42,6 +42,7 @@ async def upload_and_run(
     rule_set_id: int | None = Form(default=None),
     job_rule_set_json: str | None = Form(default=None),
     job_suppression_list_id: int | None = Form(default=None),
+    job_suppression_list_ids_json: str | None = Form(default=None),
     job_suppression_json: str | None = Form(default=None),
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
@@ -175,6 +176,18 @@ async def upload_and_run(
             )
             resolved_supp_id = job_sl.id
 
+    extra_supp_ids: list[int] = []
+    if job_suppression_list_ids_json and job_suppression_list_ids_json.strip():
+        try:
+            parsed_ids = json.loads(job_suppression_list_ids_json)
+            if isinstance(parsed_ids, list):
+                extra_supp_ids = [int(x) for x in parsed_ids]
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid job_suppression_list_ids_json: {exc}",
+            ) from exc
+
     run = create_run_from_bytes(
         db,
         partner_id=partner_id,
@@ -189,6 +202,7 @@ async def upload_and_run(
         suppress_prior_responders=suppress_prior_responders,
         rule_set_id=resolved_rule_set_id,
         job_suppression_list_id=resolved_supp_id,
+        job_suppression_list_ids=extra_supp_ids,
     )
     return execute_pipeline_for_run(db, run=run, actor=current_user)
 
