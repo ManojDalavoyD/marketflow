@@ -125,6 +125,12 @@ export function RunDetailPage() {
 
   if (!run) return <div style={{ color: 'var(--color-text-secondary)' }}>Loading job details...</div>
 
+  const droppedSoFar =
+    run.status === 'NEEDS_REVIEW'
+      ? run.step_metrics.reduce((sum, m) => sum + m.rejected_count, 0)
+      : run.total_rejected
+  const stoppedStep = run.step_metrics.find((m) => m.tolerance_status === 'STOP')
+
   const visibleRecords = records.filter((r) => {
     if (recordTab === 'MAILABLE') return r.final_status === 'MAILABLE'
     if (recordTab === 'REJECTED') return r.final_status !== 'MAILABLE'
@@ -181,10 +187,29 @@ export function RunDetailPage() {
         </div>
       )}
 
+      {run.status === 'NEEDS_REVIEW' && (
+        <div
+          className="mf-card"
+          style={{ borderColor: 'var(--color-warning)', backgroundColor: '#FFFBEB', color: '#92400E' }}
+        >
+          <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 4 }}>
+            Pipeline Paused — Tolerance Threshold Breached at {stoppedStep ? (STAGE_LABELS[stoppedStep.step_name] || stoppedStep.step_name) : run.current_step}
+          </div>
+          <div style={{ fontSize: 13, lineHeight: 1.5 }}>
+            {stoppedStep?.tolerance_detail
+              ? `Reason: ${stoppedStep.tolerance_detail}. `
+              : ''}
+            {droppedSoFar} record(s) dropped across completed stages so far. Choose{' '}
+            <strong>Request Override Approval</strong> to resume from this stage (requires second-person approval in Approvals), or{' '}
+            <strong>Reject to Partner</strong> to return this dirty file to the partner.
+          </div>
+        </div>
+      )}
+
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16 }}>
         <StatCard label="Records In" value={run.total_in.toLocaleString()} />
         <StatCard label="Accepted (Mailable)" value={run.total_mailable.toLocaleString()} accent="success" />
-        <StatCard label="Rejected / Dropped" value={run.total_rejected.toLocaleString()} accent="danger" />
+        <StatCard label="Rejected / Dropped" value={droppedSoFar.toLocaleString()} accent="danger" />
         <StatCard label="Stage Reached" value={STAGE_LABELS[run.current_step] || run.current_step} />
       </div>
 
