@@ -8,6 +8,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  Megaphone,
   ShieldBan,
   Sliders,
   UploadCloud,
@@ -18,6 +19,7 @@ import { useAuth } from '../context/AuthContext'
 const NAV_ITEMS = [
   { to: '/', label: 'Jobs Overview', icon: LayoutDashboard },
   { to: '/upload', label: 'New Job', icon: UploadCloud },
+  { to: '/campaigns', label: 'Campaigns', icon: Megaphone },
   { to: '/dbm-reports', label: 'DBM Reports', icon: BarChart3 },
   { to: '/approvals', label: 'Approvals', icon: CheckSquare },
   { to: '/suppression', label: 'Suppression', icon: ShieldBan },

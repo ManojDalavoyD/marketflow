@@ -5,6 +5,7 @@ import { ROUTE_ROLES } from './config/rbac'
 import { AuthProvider, useAuth, type RoleName } from './context/AuthContext'
 import { AdminOpsPage } from './pages/AdminOpsPage'
 import { ApprovalsPage } from './pages/ApprovalsPage'
+import { CampaignsPage } from './pages/CampaignsPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { DbmReportsPage } from './pages/DbmReportsPage'
 import { LoginPage } from './pages/LoginPage'
@@ -40,6 +41,7 @@ function ProtectedRoutes() {
           }
         />
         <Route path="/runs/:id" element={<RunDetailPage />} />
+        <Route path="/campaigns" element={<CampaignsPage />} />
         <Route path="/dbm-reports" element={<DbmReportsPage />} />
         <Route
           path="/approvals"

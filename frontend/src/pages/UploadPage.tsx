@@ -38,6 +38,10 @@ export function UploadPage() {
   const [layouts, setLayouts] = useState<LayoutItem[]>([])
   const [ruleSets, setRuleSets] = useState<RuleSetItem[]>([])
   const [suppLists, setSuppLists] = useState<SuppressionListItem[]>([])
+  const [campaigns, setCampaigns] = useState<
+    Array<{ id: number; campaign_code: string; name: string; product_code: string; remaining_volume: number | null; status: string }>
+  >([])
+  const [selectedCampaignId, setSelectedCampaignId] = useState('')
   const [campaignCode, setCampaignCode] = useState('CAMP2026_Q4')
   const [productCode, setProductCode] = useState('TERM_LIFE')
   const [receivedDate, setReceivedDate] = useState(new Date().toISOString().slice(0, 10))
@@ -100,6 +104,11 @@ export function UploadPage() {
     apiRequest<SuppressionListItem[]>('/api/v1/suppression/lists')
       .then((sl) => setSuppLists(sl.filter((s) => s.status === 'ACTIVE')))
       .catch(() => setSuppLists([]))
+    apiRequest<
+      Array<{ id: number; campaign_code: string; name: string; product_code: string; remaining_volume: number | null; status: string }>
+    >('/api/v1/campaigns')
+      .then((cs) => setCampaigns(cs.filter((c) => c.status === 'ACTIVE')))
+      .catch(() => setCampaigns([]))
   }, [])
 
   useEffect(() => {
@@ -280,6 +289,27 @@ export function UploadPage() {
                 on the right before running, or intake will fail.
               </div>
             )}
+            <Select
+              label="Managed Campaign (Optional — pools mailed records & enforces cap)"
+              value={selectedCampaignId}
+              onChange={(e) => {
+                const cid = e.target.value
+                setSelectedCampaignId(cid)
+                const found = campaigns.find((c) => String(c.id) === cid)
+                if (found) {
+                  setCampaignCode(found.campaign_code)
+                  setProductCode(found.product_code)
+                }
+              }}
+            >
+              <option value="">Custom / Ad-hoc Campaign Code</option>
+              {campaigns.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.campaign_code} — {c.name} ({c.product_code}
+                  {c.remaining_volume !== null ? `, ${c.remaining_volume.toLocaleString()} left` : ''})
+                </option>
+              ))}
+            </Select>
             <Input label="Campaign Code" value={campaignCode} onChange={(e) => setCampaignCode(e.target.value)} required />
             <Input label="Product Code" value={productCode} onChange={(e) => setProductCode(e.target.value)} required />
             <Input label="Received Date" type="date" value={receivedDate} onChange={(e) => setReceivedDate(e.target.value)} required />

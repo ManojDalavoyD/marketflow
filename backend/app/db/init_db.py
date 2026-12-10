@@ -9,6 +9,7 @@ from app.db.session import AcxiomSessionLocal, SessionLocal, acxiom_engine, engi
 # Import all ORM models so Base.metadata registers every table cleanly
 from app.models.approval import ApprovalRequest  # noqa: F401
 from app.models.audit import AuditLog  # noqa: F401
+from app.models.campaign import Campaign, CampaignMailedPool, CampaignStatusEnum  # noqa: F401
 from app.models.dbm import DbmJobReport  # noqa: F401
 from app.models.ingestion import IngestedFile, RunSchedule  # noqa: F401
 from app.models.partner import Partner, PartnerLayout  # noqa: F401
@@ -76,6 +77,13 @@ def init_db() -> None:
                 conn.execute(text("ALTER TABLE runs ADD COLUMN job_suppression_list_id INTEGER"))
             if "job_suppression_list_ids" not in run_cols:
                 conn.execute(text("ALTER TABLE runs ADD COLUMN job_suppression_list_ids JSON NOT NULL DEFAULT '[]'"))
+            if "campaign_id" not in run_cols:
+                conn.execute(text("ALTER TABLE runs ADD COLUMN campaign_id INTEGER"))
+    if "state_product_exclusions" in inspector.get_table_names():
+        excl_cols = {c["name"] for c in inspector.get_columns("state_product_exclusions")}
+        with engine.begin() as conn:
+            if "valid_until" not in excl_cols:
+                conn.execute(text("ALTER TABLE state_product_exclusions ADD COLUMN valid_until DATE"))
 
 
 def seed_initial_data() -> None:
@@ -365,4 +373,35 @@ def _seed_baseline_suppression_data(db, acxiom_db=None) -> None:
                 ),
             ]
         )
+    if db.query(Campaign).count() == 0:
+        admin_user = db.query(User).filter_by(role=RoleEnum.ADMIN).first()
+        if admin_user is not None:
+            db.add_all(
+                [
+                    Campaign(
+                        campaign_code="CAMP2026_Q4",
+                        name="Q4 Term Life Acquisition",
+                        product_code="TERM_LIFE",
+                        target_mail_volume=50000,
+                        budget_usd=32500.0,
+                        cost_per_piece_usd=0.65,
+                        control_holdout_pct=5.0,
+                        allowed_states=[],
+                        status=CampaignStatusEnum.ACTIVE,
+                        created_by_user_id=admin_user.id,
+                    ),
+                    Campaign(
+                        campaign_code="AUTO_Q1_2027",
+                        name="Q1 Auto Insurance Cross-Sell",
+                        product_code="AUTO_INSURANCE",
+                        target_mail_volume=25000,
+                        budget_usd=16250.0,
+                        cost_per_piece_usd=0.65,
+                        control_holdout_pct=10.0,
+                        allowed_states=["IL", "TX", "OH", "PA", "FL", "CA", "WA", "CO"],
+                        status=CampaignStatusEnum.ACTIVE,
+                        created_by_user_id=admin_user.id,
+                    ),
+                ]
+            )
     db.commit()

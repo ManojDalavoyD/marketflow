@@ -74,6 +74,14 @@ class StateProductExclusionCreate(BaseModel):
     product_code: str = Field(min_length=2, max_length=64)
     excluded_state: str = Field(min_length=2, max_length=2, pattern=r"^[A-Z]{2}$")
     reason: str = Field(min_length=2, max_length=255)
+    valid_until: date | None = None
+
+
+class StateProductExclusionBulkCreate(BaseModel):
+    product_code: str = Field(min_length=2, max_length=64)
+    excluded_states: list[str] = Field(min_length=1)
+    reason: str = Field(min_length=2, max_length=255)
+    valid_until: date | None = None
 
 
 class StateProductExclusionResponse(BaseModel):
@@ -83,5 +91,6 @@ class StateProductExclusionResponse(BaseModel):
     product_code: str
     excluded_state: str
     reason: str
+    valid_until: date | None = None
     is_active: bool
     created_at: datetime
