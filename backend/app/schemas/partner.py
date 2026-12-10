@@ -26,6 +26,14 @@ class PartnerResponse(BaseModel):
     created_at: datetime
 
 
+class PublicPartnerOption(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    code: str
+    name: str
+
+
 class PartnerLayoutCreate(BaseModel):
     name: str = Field(min_length=2, max_length=128)
     file_format: str = Field(default="csv", pattern=r"^(csv|xlsx)$")

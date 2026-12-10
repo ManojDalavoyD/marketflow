@@ -231,3 +231,111 @@ def test_s3_auto_intake_duplicate_guard_sandbox_and_purge(
     lineage_row = db_session.query(RecordLineage).first()
     assert lineage_row is not None and lineage_row.encrypted_first_name is None
     assert db_session.query(AuditLog).filter(AuditLog.action == "AUDIT_PURGE_EXECUTED").count() == 1
+
+
+def test_sqs_s3_event_consumer_processes_and_skips_duplicates(
+    client: TestClient,
+    db_session: Session,
+    memory_storage: InMemoryStorage,
+    notifier: RecordingNotifier,
+) -> None:
+    import json
+    from app.services.intake_service import consume_sqs_intake_events
+
+    class FakeSqsClient:
+        def __init__(self, messages: list[dict]) -> None:
+            self.messages = list(messages)
+            self.deleted: list[str] = []
+
+        def receive_message(self, **kwargs):  # type: ignore[no-untyped-def]
+            batch = list(self.messages)
+            self.messages.clear()
+            return {"Messages": batch}
+
+        def delete_message(self, QueueUrl: str, ReceiptHandle: str) -> None:
+            self.deleted.append(ReceiptHandle)
+
+    _seed_user(db_session, "admin@lbg.com", RoleEnum.ADMIN)
+    _seed_user(db_session, "ops@lbg.com", RoleEnum.DATA_OPS)
+    admin_token = _login(client, "admin@lbg.com")
+    ops_token = _login(client, "ops@lbg.com")
+
+    p = client.post(
+        "/api/v1/partners",
+        headers={"Authorization": f"Bearer {admin_token}"},
+        json={"code": "BANK_SQS", "name": "SQS Bank", "contact_email": "ops@banksqs.com"},
+    ).json()
+    client.post(
+        f"/api/v1/partners/{p['id']}/layouts",
+        headers={"Authorization": f"Bearer {ops_token}"},
+        json={
+            "name": "SQS Layout",
+            "file_format": "csv",
+            "column_map": {
+                "FNAME": "first_name",
+                "LNAME": "last_name",
+                "ADDR1": "address_line_1",
+                "CITY": "city",
+                "ST": "state",
+                "ZIP": "zip",
+            },
+            "mandatory_source_columns": ["FNAME", "LNAME", "ADDR1", "CITY", "ST", "ZIP"],
+        },
+    )
+    client.post(
+        "/api/v1/reference/addresses?name=CASS_SQS",
+        headers={"Authorization": f"Bearer {ops_token}"},
+        json=[
+            {
+                "std_address_line_1": "500 CONGRESS AVE",
+                "std_city": "AUSTIN",
+                "std_state": "TX",
+                "zip5": "78701",
+                "zip4": "1111",
+                "is_multi_unit": False,
+                "valid_units": [],
+            }
+        ],
+    )
+
+    settings = get_settings()
+    landing_key = f"{p['s3_landing_prefix']}sqs_feed+1.csv"
+    csv_bytes = (
+        "FNAME,LNAME,ADDR1,CITY,ST,ZIP\n"
+        "Alice,Smith,500 CONGRESS AVE,AUSTIN,TX,78701\n"
+    ).encode("utf-8")
+    memory_storage.put_bytes(settings.s3_bucket_landing, landing_key, csv_bytes)
+
+    s3_event = {
+        "Records": [
+            {
+                "s3": {
+                    "bucket": {"name": settings.s3_bucket_landing},
+                    "object": {"key": f"{p['s3_landing_prefix']}sqs_feed%2B1.csv"},
+                }
+            }
+        ]
+    }
+    fake_sqs = FakeSqsClient([{"ReceiptHandle": "rh-1", "Body": json.dumps(s3_event)}])
+    runs = consume_sqs_intake_events(
+        db_session,
+        queue_url="https://sqs.ap-southeast-2.amazonaws.com/123/marketflow-dev-s3-intake-events",
+        sqs_client=fake_sqs,
+        storage=memory_storage,
+    )
+    assert len(runs) == 1
+    assert runs[0].total_mailable == 1
+    assert fake_sqs.deleted == ["rh-1"]
+    assert len(notifier.emails) == 2
+
+    # Duplicate event for same file content is skipped and still deleted from SQS
+    dup_sqs = FakeSqsClient([{"ReceiptHandle": "rh-2", "Body": json.dumps(s3_event)}])
+    dup_runs = consume_sqs_intake_events(
+        db_session,
+        queue_url="https://sqs.ap-southeast-2.amazonaws.com/123/marketflow-dev-s3-intake-events",
+        sqs_client=dup_sqs,
+        storage=memory_storage,
+    )
+    assert dup_runs == []
+    assert dup_sqs.deleted == ["rh-2"]
+    assert db_session.query(AuditLog).filter(AuditLog.action == "DUPLICATE_FILE_SKIPPED").count() == 1

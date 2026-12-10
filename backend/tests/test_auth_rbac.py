@@ -255,3 +255,39 @@ def test_access_request_rejection_blocks_login(
         json={"email": "rejected.user@lbg.com", "password": "RejectPass123!"},
     )
     assert login_res.status_code == 401
+
+
+def test_public_active_partners_list_for_signup(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    from app.models.partner import Partner
+
+    db_session.add(
+        Partner(
+            code="ACTIVE_BANK",
+            name="Active Bank",
+            contact_email="secret@active.com",
+            s3_landing_prefix="partners/active/inbox/",
+            is_active=True,
+        )
+    )
+    db_session.add(
+        Partner(
+            code="INACTIVE_BANK",
+            name="Inactive Bank",
+            contact_email="secret@inactive.com",
+            s3_landing_prefix="partners/inactive/inbox/",
+            is_active=False,
+        )
+    )
+    db_session.commit()
+
+    res = client.get("/api/v1/partners/public")
+    assert res.status_code == 200
+    body = res.json()
+    assert len(body) == 1
+    assert body[0]["code"] == "ACTIVE_BANK"
+    assert body[0]["name"] == "Active Bank"
+    assert "contact_email" not in body[0]
+    assert "s3_landing_prefix" not in body[0]

@@ -459,6 +459,7 @@ resource "aws_ecs_task_definition" "api" {
       { name = "S3_BUCKET_RAW", value = aws_s3_bucket.buckets["raw"].id },
       { name = "S3_BUCKET_OUTPUTS", value = aws_s3_bucket.buckets["outputs"].id },
       { name = "S3_BUCKET_REFERENCE", value = aws_s3_bucket.buckets["reference"].id },
+      { name = "SQS_INTAKE_QUEUE_URL", value = aws_sqs_queue.intake_events.url },
       { name = "DATA_RETENTION_DAYS", value = tostring(var.data_retention_days) },
       { name = "NOTIFICATION_BACKEND", value = "ses" },
       { name = "SES_REGION", value = var.aws_region },
@@ -569,6 +570,7 @@ resource "aws_ecs_task_definition" "worker" {
       { name = "S3_BUCKET_RAW", value = aws_s3_bucket.buckets["raw"].id },
       { name = "S3_BUCKET_OUTPUTS", value = aws_s3_bucket.buckets["outputs"].id },
       { name = "S3_BUCKET_REFERENCE", value = aws_s3_bucket.buckets["reference"].id },
+      { name = "SQS_INTAKE_QUEUE_URL", value = aws_sqs_queue.intake_events.url },
       { name = "NOTIFICATION_BACKEND", value = "ses" },
       { name = "SES_REGION", value = var.aws_region },
       { name = "SMTP_FROM", value = var.ses_sender_email },
@@ -596,6 +598,58 @@ resource "aws_ecs_service" "worker" {
   cluster         = aws_ecs_cluster.main.id
   task_definition = aws_ecs_task_definition.worker.arn
   desired_count   = var.worker_desired_count
+  launch_type     = "FARGATE"
+
+  network_configuration {
+    subnets          = aws_subnet.public[*].id
+    security_groups  = [aws_security_group.ecs.id]
+    assign_public_ip = true
+  }
+}
+
+resource "aws_ecs_task_definition" "beat" {
+  family                   = "${local.name_prefix}-beat"
+  network_mode             = "awsvpc"
+  requires_compatibilities = ["FARGATE"]
+  cpu                      = "256"
+  memory                   = "512"
+  execution_role_arn       = aws_iam_role.ecs_task_execution.arn
+  task_role_arn            = aws_iam_role.ecs_task_role.arn
+
+  container_definitions = jsonencode([{
+    name      = "beat"
+    image     = "${aws_ecr_repository.api.repository_url}:latest"
+    essential = true
+    command   = ["celery", "-A", "app.worker.celery_app", "beat", "--loglevel=info"]
+    environment = [
+      { name = "APP_ENV", value = var.env },
+      { name = "S3_REGION", value = var.aws_region },
+      { name = "CELERY_BROKER_URL", value = "redis://${aws_elasticache_cluster.redis.cache_nodes[0].address}:6379/0" },
+      { name = "CELERY_RESULT_BACKEND", value = "redis://${aws_elasticache_cluster.redis.cache_nodes[0].address}:6379/1" },
+      { name = "SQS_INTAKE_QUEUE_URL", value = aws_sqs_queue.intake_events.url }
+    ]
+    secrets = [
+      { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:DATABASE_URL::" },
+      { name = "ACXIOM_DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:ACXIOM_DATABASE_URL::" },
+      { name = "JWT_SECRET_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:JWT_SECRET_KEY::" },
+      { name = "PII_ENCRYPTION_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:PII_ENCRYPTION_KEY::" }
+    ]
+    logConfiguration = {
+      logDriver = "awslogs"
+      options = {
+        "awslogs-group"         = aws_cloudwatch_log_group.ecs.name
+        "awslogs-region"        = var.aws_region
+        "awslogs-stream-prefix" = "beat"
+      }
+    }
+  }])
+}
+
+resource "aws_ecs_service" "beat" {
+  name            = "${local.name_prefix}-beat"
+  cluster         = aws_ecs_cluster.main.id
+  task_definition = aws_ecs_task_definition.beat.arn
+  desired_count   = 1
   launch_type     = "FARGATE"
 
   network_configuration {
