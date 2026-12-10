@@ -44,6 +44,9 @@ class Run(Base):
     partner_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("partners.id"), nullable=False, index=True
     )
+    campaign_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("campaigns.id"), nullable=True, index=True
+    )
     campaign_code: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     product_code: Mapped[str] = mapped_column(String(64), nullable=False, default="DEFAULT")
     file_name: Mapped[str] = mapped_column(String(255), nullable=False)
