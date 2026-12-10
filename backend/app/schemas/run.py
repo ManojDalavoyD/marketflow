@@ -26,6 +26,7 @@ class RunResponse(BaseModel):
 
     id: int
     partner_id: int
+    campaign_id: int | None = None
     campaign_code: str
     product_code: str
     file_name: str

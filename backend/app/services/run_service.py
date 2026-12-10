@@ -4,12 +4,14 @@ from typing import Any
 
 import polars as pl
 from fastapi import HTTPException, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import get_settings
 from app.core.pii import encrypt_pii, format_pii_record
 from app.db.session import open_acxiom_session
 from app.models.approval import ApprovalTypeEnum
+from app.models.campaign import Campaign, CampaignMailedPool
 from app.models.dbm import DbmJobReport, DbmVerificationStatusEnum
 from app.models.partner import Partner, PartnerLayout
 from app.models.reference import (
@@ -364,6 +366,36 @@ def _persist_outputs_and_lineage(
         )
     db.add_all(lineage_rows)
 
+    if run.campaign_id is not None:
+        db.query(CampaignMailedPool).filter(CampaignMailedPool.run_id == run.id).delete()
+        pool_rows = [
+            CampaignMailedPool(
+                campaign_id=run.campaign_id,
+                run_id=run.id,
+                partner_id=run.partner_id,
+                match_key=(
+                    f"{str(r.get('std_first_name') or '').upper().strip()}|"
+                    f"{str(r.get('std_last_name') or '').upper().strip()}|"
+                    f"{str(r.get('std_address_line_1') or '').upper().strip()}|"
+                    f"{str(r.get('zip5') or '').strip()[:5]}"
+                ),
+                external_customer_id=r.get("external_customer_id"),
+                std_first_name=str(r.get("std_first_name") or ""),
+                std_last_name=str(r.get("std_last_name") or ""),
+                std_address_line_1=str(r.get("std_address_line_1") or ""),
+                std_city=str(r.get("std_city") or ""),
+                std_state=str(r.get("std_state") or ""),
+                zip5=str(r.get("zip5") or ""),
+                zip4=r.get("zip4"),
+                propensity_score=r.get("propensity_score"),
+                decile=r.get("decile"),
+                key_code=r.get("key_code"),
+            )
+            for r in mail_df.iter_rows(named=True)
+        ]
+        if pool_rows:
+            db.add_all(pool_rows)
+
 
 _CHECKPOINT_ORDER = {
     "intake": 1,
@@ -439,6 +471,17 @@ def execute_pipeline_for_run(
 
     run.layout_id = layout.id
     run.rule_set_id = rule_set.id if rule_set else None
+    campaign: Campaign | None = None
+    if run.campaign_id is not None:
+        campaign = db.query(Campaign).filter(Campaign.id == run.campaign_id).first()
+    elif run.campaign_code:
+        campaign = (
+            db.query(Campaign)
+            .filter(Campaign.campaign_code == run.campaign_code.upper().strip())
+            .first()
+        )
+        if campaign is not None:
+            run.campaign_id = campaign.id
     run.status = RunStatusEnum.RUNNING
 
     # Clear prior step metrics if resuming from override; if resuming from checkpoint, keep completed steps
@@ -609,6 +652,28 @@ def execute_pipeline_for_run(
             job_suppression_list_ids=run.job_suppression_list_ids,
         )
         excl_states = _load_excluded_states(db, run.product_code, run.received_date)
+        if campaign is not None:
+            if campaign.allowed_states:
+                all_us_states = {
+                    "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID",
+                    "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO",
+                    "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA",
+                    "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY",
+                }
+                allowed_set = {s.upper().strip() for s in campaign.allowed_states}
+                # Regulatory exclusions always override campaign allowed_states
+                excl_states = excl_states | (all_us_states - allowed_set)
+            pool_keys = (
+                db.query(CampaignMailedPool.match_key)
+                .filter(
+                    CampaignMailedPool.campaign_id == campaign.id,
+                    CampaignMailedPool.run_id != run.id,
+                )
+                .all()
+            )
+            for (mk,) in pool_keys:
+                if mk not in supp_map:
+                    supp_map[mk] = "DUP_CAMPAIGN_POOL"
         df, supp_reasons = step_suppress(df, supp_map, excl_states)
         rej_cnt = sum(supp_reasons.values())
         if _record_step_metric(
@@ -629,8 +694,30 @@ def execute_pipeline_for_run(
 
     # Step 7: Selection & Scoring
     in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+    sel_cfg = dict(cfg.get("selection", {}))
+    if campaign is not None:
+        if campaign.target_mail_volume is not None:
+            already_mailed = (
+                db.query(func.count(CampaignMailedPool.id))
+                .filter(
+                    CampaignMailedPool.campaign_id == campaign.id,
+                    CampaignMailedPool.run_id != run.id,
+                )
+                .scalar()
+                or 0
+            )
+            remaining_cap = max(0, campaign.target_mail_volume - already_mailed)
+            existing_cap = sel_cfg.get("max_mail_quantity")
+            sel_cfg["max_mail_quantity"] = (
+                min(int(existing_cap), remaining_cap)
+                if existing_cap is not None
+                else remaining_cap
+            )
+        if campaign.control_holdout_pct > 0 and not sel_cfg.get("holdout_pct"):
+            sel_cfg["holdout_pct"] = campaign.control_holdout_pct
+
     df, sel_reasons = step_score_and_select(
-        df, cfg.get("selection", {}), run.campaign_code, partner.code
+        df, sel_cfg, run.campaign_code, partner.code
     )
     over_cap = sum(sel_reasons.values())
     _record_step_metric(
