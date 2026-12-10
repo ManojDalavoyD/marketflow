@@ -621,8 +621,16 @@ def execute_pipeline_for_run(
     # Step 5: Deduplication
     if resumed_order < 5:
         in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-        dedupe_level = cfg.get("deduplication", {}).get("level", "household")
-        df, dedupe_reasons = step_deduplicate(df, level=dedupe_level)
+        dedupe_cfg = cfg.get("deduplication", {})
+        dedupe_level = dedupe_cfg.get("level", "household")
+        match_key_preset = dedupe_cfg.get("match_key_preset", "strict")
+        survivorship = dedupe_cfg.get("survivorship", "most_recent_then_most_complete")
+        df, dedupe_reasons = step_deduplicate(
+            df,
+            level=dedupe_level,
+            match_key_preset=match_key_preset,
+            survivorship=survivorship,
+        )
         rej_cnt = sum(dedupe_reasons.values())
         if _record_step_metric(
             db,

@@ -25,6 +25,7 @@ DEFAULT_RULE_CONFIG: dict[str, Any] = {
     },
     "deduplication": {
         "level": "household",
+        "match_key_preset": "strict",
         "match_key": ["std_last_name", "std_first_name", "std_address_line_1", "zip9"],
         "survivorship": "most_recent_then_most_complete",
     },
@@ -52,7 +53,17 @@ def create_rule_set(
         .scalar()
         or 0
     )
-    merged_config = {**DEFAULT_RULE_CONFIG, **payload.config}
+    merged_config = {
+        key: (
+            {**DEFAULT_RULE_CONFIG[key], **payload.config[key]}
+            if isinstance(DEFAULT_RULE_CONFIG.get(key), dict) and isinstance(payload.config.get(key), dict)
+            else payload.config.get(key, DEFAULT_RULE_CONFIG[key])
+        )
+        for key in DEFAULT_RULE_CONFIG
+    }
+    for extra_key, extra_val in payload.config.items():
+        if extra_key not in merged_config:
+            merged_config[extra_key] = extra_val
     rule_set = RuleSet(
         version=max_ver + 1,
         name=payload.name,

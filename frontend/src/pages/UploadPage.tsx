@@ -54,6 +54,10 @@ export function UploadPage() {
   const [cassStopPct, setCassStopPct] = useState('8')
   const [dedupeStopPct, setDedupeStopPct] = useState('15')
   const [dedupeLevel, setDedupeLevel] = useState<'household' | 'individual'>('household')
+  const [matchKeyPreset, setMatchKeyPreset] = useState<'strict' | 'standard' | 'relaxed'>('strict')
+  const [survivorship, setSurvivorship] = useState<'most_recent_then_most_complete' | 'most_complete' | 'highest_propensity'>('most_recent_then_most_complete')
+  const [ncoaWindow, setNcoaWindow] = useState('48')
+  const [rejectMissingUnit, setRejectMissingUnit] = useState(false)
   const [maxMailQty, setMaxMailQty] = useState('')
 
   // Job Suppression selector (global DNM/Deceased always ON + active lists + unlimited job-only DB/CSV/Manual lists)
@@ -143,6 +147,10 @@ export function UploadPage() {
             cass_stop_pct: Number(cassStopPct) || 8,
             dedupe_stop_pct: Number(dedupeStopPct) || 15,
             dedupe_level: dedupeLevel,
+            match_key_preset: matchKeyPreset,
+            survivorship,
+            ncoa_move_window_months: Number(ncoaWindow),
+            reject_missing_unit: rejectMissingUnit,
             max_mail_quantity: maxMailQty.trim() ? Number(maxMailQty) : null,
           }),
         )
@@ -355,6 +363,42 @@ export function UploadPage() {
                     <option value="household">Household (1 per roof)</option>
                     <option value="individual">Individual only</option>
                   </Select>
+                  <Select
+                    label="Match Key Preset"
+                    value={matchKeyPreset}
+                    onChange={(e) => setMatchKeyPreset(e.target.value as 'strict' | 'standard' | 'relaxed')}
+                  >
+                    <option value="strict">Strict (Name + Addr + ZIP9)</option>
+                    <option value="standard">Standard (Name + Addr + ZIP5)</option>
+                    <option value="relaxed">Relaxed (Last + 1st Init + ZIP5)</option>
+                  </Select>
+                  <Select
+                    label="Household Winner"
+                    value={survivorship}
+                    onChange={(e) =>
+                      setSurvivorship(
+                        e.target.value as 'most_recent_then_most_complete' | 'most_complete' | 'highest_propensity',
+                      )
+                    }
+                  >
+                    <option value="most_recent_then_most_complete">Most Recent, then Complete</option>
+                    <option value="most_complete">Most Complete Record</option>
+                    <option value="highest_propensity">Highest Propensity Score</option>
+                  </Select>
+                  <Select label="NCOA Lookback Window" value={ncoaWindow} onChange={(e) => setNcoaWindow(e.target.value)}>
+                    <option value="18">18 months (Strict)</option>
+                    <option value="24">24 months</option>
+                    <option value="36">36 months</option>
+                    <option value="48">48 months (Default)</option>
+                  </Select>
+                  <label style={{ gridColumn: '1 / -1', fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', marginTop: 2 }}>
+                    <input
+                      type="checkbox"
+                      checked={rejectMissingUnit}
+                      onChange={(e) => setRejectMissingUnit(e.target.checked)}
+                    />
+                    Reject records missing Apt / Suite (DPV Missing Unit)
+                  </label>
                 </div>
               )}
             </div>
