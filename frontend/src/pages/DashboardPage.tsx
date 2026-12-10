@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { apiRequest } from '../api/client'
-import { Button, Card, EmptyState, Select, StatCard, StatusBadge } from '../components/ui'
+import { Button, Card, EmptyState, Input, Select, StatCard, StatusBadge } from '../components/ui'
 import { isWriteRole } from '../config/rbac'
 import { useAuth } from '../context/AuthContext'
 
@@ -31,7 +31,12 @@ export function DashboardPage() {
   const [runs, setRuns] = useState<RunItem[]>([])
   const [partners, setPartners] = useState<PartnerItem[]>([])
   const [statusFilter, setStatusFilter] = useState('ALL')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
+  const [page, setPage] = useState(1)
   const [loading, setLoading] = useState(true)
+  const PAGE_SIZE = 9
 
   useEffect(() => {
     Promise.all([
@@ -54,8 +59,21 @@ export function DashboardPage() {
   const needsReview = runs.filter((r) => r.status === 'NEEDS_REVIEW').length
   const activeCampaigns = new Set(runs.map((r) => r.campaign_code)).size
 
-  const filteredRuns =
-    statusFilter === 'ALL' ? runs : runs.filter((r) => r.status === statusFilter)
+  const filteredRuns = runs.filter((r) => {
+    if (statusFilter !== 'ALL' && r.status !== statusFilter) return false
+    if (dateFrom && r.received_date < dateFrom) return false
+    if (dateTo && r.received_date > dateTo) return false
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase()
+      const pName = (partnerMap[r.partner_id] || '').toLowerCase()
+      const hay = `${r.id} ${r.file_name} ${r.campaign_code} ${r.product_code} ${pName}`.toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
+  const totalPages = Math.max(1, Math.ceil(filteredRuns.length / PAGE_SIZE))
+  const safePage = Math.min(page, totalPages)
+  const pagedRuns = filteredRuns.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE)
 
   // Compute partner error rate trend summary
   const partnerTrends = partners.map((p) => {
@@ -132,14 +150,59 @@ export function DashboardPage() {
       <Card
         title="Campaign Jobs"
         action={
-          <div style={{ width: 200 }}>
-            <Select label="" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-              <option value="ALL">All Statuses</option>
-              <option value="COMPLETED">COMPLETED</option>
-              <option value="NEEDS_REVIEW">NEEDS_REVIEW</option>
-              <option value="REJECTED_AT_INTAKE">REJECTED_AT_INTAKE</option>
-              <option value="REJECTED_BY_REVIEW">REJECTED_BY_REVIEW</option>
-            </Select>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <div style={{ width: 190 }}>
+              <Input
+                label=""
+                placeholder="Search job, file, campaign..."
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value)
+                  setPage(1)
+                }}
+              />
+            </div>
+            <div style={{ width: 135 }}>
+              <Input
+                label=""
+                type="date"
+                title="From received date"
+                value={dateFrom}
+                onChange={(e) => {
+                  setDateFrom(e.target.value)
+                  setPage(1)
+                }}
+              />
+            </div>
+            <div style={{ width: 135 }}>
+              <Input
+                label=""
+                type="date"
+                title="To received date"
+                value={dateTo}
+                onChange={(e) => {
+                  setDateTo(e.target.value)
+                  setPage(1)
+                }}
+              />
+            </div>
+            <div style={{ width: 180 }}>
+              <Select
+                label=""
+                value={statusFilter}
+                onChange={(e) => {
+                  setStatusFilter(e.target.value)
+                  setPage(1)
+                }}
+              >
+                <option value="ALL">All Statuses</option>
+                <option value="COMPLETED">COMPLETED</option>
+                <option value="NEEDS_REVIEW">NEEDS_REVIEW</option>
+                <option value="FAILED">FAILED</option>
+                <option value="REJECTED_AT_INTAKE">REJECTED_AT_INTAKE</option>
+                <option value="REJECTED_BY_REVIEW">REJECTED_BY_REVIEW</option>
+              </Select>
+            </div>
           </div>
         }
       >
@@ -148,14 +211,15 @@ export function DashboardPage() {
         ) : filteredRuns.length === 0 ? (
           <EmptyState title="No jobs found" description="Create a new job by uploading a partner CSV or Excel file." />
         ) : (
-          <div
-            style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))',
-              gap: 16,
-            }}
-          >
-            {filteredRuns.map((r) => {
+          <>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(310px, 1fr))',
+                gap: 16,
+              }}
+            >
+            {pagedRuns.map((r) => {
               const errPct = r.total_in > 0 ? ((r.total_rejected / r.total_in) * 100).toFixed(1) : '0.0'
               return (
                 <Link
@@ -236,6 +300,27 @@ export function DashboardPage() {
               )
             })}
           </div>
+          {totalPages > 1 && (
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 16 }}>
+              <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+                Showing {(safePage - 1) * PAGE_SIZE + 1}–{Math.min(safePage * PAGE_SIZE, filteredRuns.length)} of{' '}
+                {filteredRuns.length} jobs
+              </span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <Button variant="secondary" disabled={safePage <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                  Previous
+                </Button>
+                <Button
+                  variant="secondary"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  Next
+                </Button>
+              </div>
+            </div>
+          )}
+          </>
         )}
       </Card>
     </div>
