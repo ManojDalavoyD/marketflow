@@ -72,6 +72,12 @@ async def upload_and_run(
             .scalar()
             or 0
         )
+        preset = str(jr.get("match_key_preset", "strict"))
+        match_key_cols = {
+            "strict": ["std_last_name", "std_first_name", "std_address_line_1", "zip9"],
+            "standard": ["std_last_name", "std_first_name", "std_address_line_1", "zip5"],
+            "relaxed": ["std_last_name", "first_initial", "std_address_line_1", "zip5"],
+        }.get(preset, DEFAULT_RULE_CONFIG["deduplication"]["match_key"])
         cfg = {
             **DEFAULT_RULE_CONFIG,
             "validation": {
@@ -79,9 +85,17 @@ async def upload_and_run(
                 "min_age": int(jr.get("min_age", 18)),
                 "max_age": int(jr.get("max_age", 85)),
             },
+            "postal": {
+                **DEFAULT_RULE_CONFIG["postal"],
+                "ncoa_move_window_months": int(jr.get("ncoa_move_window_months", 48)),
+                "reject_missing_unit": bool(jr.get("reject_missing_unit", False)),
+            },
             "deduplication": {
                 **DEFAULT_RULE_CONFIG["deduplication"],
                 "level": str(jr.get("dedupe_level", "household")),
+                "match_key_preset": preset,
+                "match_key": match_key_cols,
+                "survivorship": str(jr.get("survivorship", "most_recent_then_most_complete")),
             },
             "selection": {
                 **DEFAULT_RULE_CONFIG["selection"],

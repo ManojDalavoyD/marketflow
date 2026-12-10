@@ -106,7 +106,13 @@ def run_rules_sandbox(
 
     # Dedupe
     in_c = df.filter(pl.col("_status") == "ACTIVE").height
-    df, dedupe_reasons = step_deduplicate(df)
+    dedupe_cfg = cfg.get("deduplication", {})
+    df, dedupe_reasons = step_deduplicate(
+        df,
+        level=dedupe_cfg.get("level", "household"),
+        match_key_preset=dedupe_cfg.get("match_key_preset", "strict"),
+        survivorship=dedupe_cfg.get("survivorship", "most_recent_then_most_complete"),
+    )
     _eval("deduplication", in_c, sum(dedupe_reasons.values()), dedupe_reasons)
 
     # Suppression
