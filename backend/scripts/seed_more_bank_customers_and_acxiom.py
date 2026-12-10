@@ -10,8 +10,7 @@ BACKEND_ROOT = Path(__file__).resolve().parents[1]
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
-from app.db.acxiom_session import AcxiomSessionLocal  # noqa: E402
-from app.db.session import SessionLocal  # noqa: E402
+from app.db.session import AcxiomSessionLocal, SessionLocal  # noqa: E402
 from app.models.suppression import (  # noqa: E402
     AcxiomSuppressionFeed,
     CrmCustomerFeed,
