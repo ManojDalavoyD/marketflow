@@ -177,6 +177,9 @@ def test_dbm_reports_ai_propensity_masking_and_verify(
     assert admin_detail["record_predictions"][0]["first_name"] == "ALICE"
     assert "likely_to_convert" in admin_detail["record_predictions"][0]
     assert "ai_rationale" in admin_detail["record_predictions"][0]
+    assert admin_detail["experimental_ml_summary"]["available"] is True
+    assert "ml_probability" in admin_detail["record_predictions"][0]
+    assert "ml_reason" in admin_detail["record_predictions"][0]
 
     analyst_detail = client.get(
         f"/api/v1/dbm/reports/{run_id}",

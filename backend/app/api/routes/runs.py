@@ -26,6 +26,7 @@ from app.services.run_service import (
     execute_pipeline_for_run,
     export_run_csv_for_user,
     handle_run_review,
+    retry_failed_run,
 )
 
 router = APIRouter(prefix="/api/v1/runs", tags=["runs"])
@@ -264,6 +265,20 @@ def review_paused_run(
         comment=payload.comment,
         actor=current_user,
     )
+
+
+@router.post("/{run_id}/retry", response_model=RunResponse)
+def retry_run_from_checkpoint(
+    run_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS)),
+) -> Run:
+    """Retry a FAILED run from its latest stage Parquet checkpoint without re-uploading."""
+    run = db.query(Run).filter(Run.id == run_id).first()
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    check_partner_access(current_user, run.partner_id)
+    return retry_failed_run(db, run=run, actor=current_user)
 
 
 @router.get("/{run_id}/download/certificate")

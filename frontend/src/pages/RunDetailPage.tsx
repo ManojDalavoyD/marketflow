@@ -123,6 +123,17 @@ export function RunDetailPage() {
     }
   }
 
+  async function handleRetryFailedRun() {
+    if (!run) return
+    try {
+      await apiRequest(`/api/v1/runs/${run.id}/retry`, { method: 'POST' })
+      notify('success', 'Job retried from latest saved Parquet checkpoint')
+      loadRun()
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Retry failed')
+    }
+  }
+
   if (!run) return <div style={{ color: 'var(--color-text-secondary)' }}>Loading job details...</div>
 
   const droppedSoFar =
@@ -151,6 +162,11 @@ export function RunDetailPage() {
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {run.status === 'FAILED' && (user?.role === 'Admin' || user?.role === 'Data Operations') && (
+            <Button onClick={handleRetryFailedRun}>
+              Retry from Checkpoint
+            </Button>
+          )}
           {run.status === 'NEEDS_REVIEW' && user?.role !== 'Read-only' && (
             <>
               <Button onClick={() => setReviewAction('approve')}>Override Threshold &amp; Continue</Button>

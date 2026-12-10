@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     app_env: str = "dev"
     app_name: str = "MarketFlow"
     debug: bool = False
+    cors_allowed_origins: str = "*"
+    allow_demo_seed: bool = False
 
     jwt_secret_key: str = "dev-secret-change-me"
     jwt_algorithm: str = "HS256"
@@ -31,6 +33,7 @@ class Settings(BaseSettings):
     s3_bucket_raw: str = "marketflow-raw"
     s3_bucket_outputs: str = "marketflow-outputs"
     s3_bucket_reference: str = "marketflow-reference"
+    sqs_intake_queue_url: str = ""
 
     notification_backend: str = "smtp"
     smtp_host: str = "localhost"

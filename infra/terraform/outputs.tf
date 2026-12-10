@@ -30,3 +30,8 @@ output "ecr_api_repository" {
 output "ecr_frontend_repository" {
   value = aws_ecr_repository.frontend.repository_url
 }
+
+output "ssm_bastion_instance_id" {
+  value       = aws_instance.ssm_bastion.id
+  description = "SSM Bastion EC2 instance ID for port-forwarding to private RDS"
+}
