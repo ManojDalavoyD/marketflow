@@ -68,8 +68,10 @@ export function UploadPage() {
   const [file, setFile] = useState<File | null>(null)
   const [uploading, setUploading] = useState(false)
 
-  // Quick Layout Mapper state
+  // Quick Layout Mapper state (Visual + JSON)
   const [layoutName, setLayoutName] = useState('Standard Partner CSV')
+  const [detectedHeaders, setDetectedHeaders] = useState<string[]>([])
+  const [visualMap, setVisualMap] = useState<Record<string, string>>({})
   const [colMapJson, setColMapJson] = useState(
     JSON.stringify(
       {
@@ -180,6 +182,46 @@ export function UploadPage() {
     }
   }
 
+  function guessCanonicalField(header: string): string {
+    const h = header.trim().toLowerCase()
+    if (['id', 'cust_id', 'customer_id', 'external_customer_id'].includes(h)) return 'external_customer_id'
+    if (['fname', 'first_name', 'firstname', 'first'].includes(h)) return 'first_name'
+    if (['lname', 'last_name', 'lastname', 'last'].includes(h)) return 'last_name'
+    if (['addr1', 'address', 'address_line_1', 'street', 'addr'].includes(h)) return 'address_line_1'
+    if (['city', 'town'].includes(h)) return 'city'
+    if (['st', 'state', 'state_code'].includes(h)) return 'state'
+    if (['zip', 'zipcode', 'zip5', 'postal_code'].includes(h)) return 'zip'
+    if (['dob', 'birth_date', 'birthdate', 'date_of_birth'].includes(h)) return 'dob'
+    return ''
+  }
+
+  function handleFilePicked(picked: File | null) {
+    setFile(picked)
+    if (!picked || !picked.name.toLowerCase().endsWith('.csv')) {
+      setDetectedHeaders([])
+      return
+    }
+    const reader = new FileReader()
+    reader.onload = () => {
+      const text = String(reader.result || '')
+      const firstLine = text.split(/\r?\n/)[0] || ''
+      const headers = firstLine.split(',').map((s) => s.trim().replace(/^"|"$/g, '')).filter(Boolean)
+      if (headers.length > 0) {
+        setDetectedHeaders(headers)
+        const nextMap: Record<string, string> = {}
+        for (const hdr of headers) {
+          const guessed = guessCanonicalField(hdr)
+          if (guessed) nextMap[hdr] = guessed
+        }
+        setVisualMap(nextMap)
+        if (Object.keys(nextMap).length > 0) {
+          setColMapJson(JSON.stringify(nextMap, null, 2))
+        }
+      }
+    }
+    reader.readAsText(picked.slice(0, 8192))
+  }
+
   async function handleSaveLayout() {
     if (!partnerId) return
     try {
@@ -222,6 +264,22 @@ export function UploadPage() {
                 </option>
               ))}
             </Select>
+            {partnerId && !layouts.some((l) => l.is_active) && (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 8,
+                  border: '1px solid #f59e0b',
+                  backgroundColor: '#fffbeb',
+                  color: '#92400e',
+                  fontSize: 12,
+                  lineHeight: 1.5,
+                }}
+              >
+                <strong>Missing Active Layout:</strong> This partner has no active column layout map yet. Save a layout
+                on the right before running, or intake will fail.
+              </div>
+            )}
             <Input label="Campaign Code" value={campaignCode} onChange={(e) => setCampaignCode(e.target.value)} required />
             <Input label="Product Code" value={productCode} onChange={(e) => setProductCode(e.target.value)} required />
             <Input label="Received Date" type="date" value={receivedDate} onChange={(e) => setReceivedDate(e.target.value)} required />
@@ -491,7 +549,7 @@ export function UploadPage() {
                 )}
               </div>
             </div>
-            <FileDropzone file={file} onFileSelect={setFile} />
+            <FileDropzone file={file} onFileSelect={handleFilePicked} />
             <Button type="submit" loading={uploading}>
               Run MarketFlow Pipeline
             </Button>
@@ -505,6 +563,48 @@ export function UploadPage() {
               <strong>{layouts.find((l) => l.is_active)?.name || 'None configured yet'}</strong>
             </div>
             <Input label="Layout Name" value={layoutName} onChange={(e) => setLayoutName(e.target.value)} />
+            {detectedHeaders.length > 0 && (
+              <div
+                style={{
+                  padding: 12,
+                  borderRadius: 8,
+                  border: '1px solid var(--color-border)',
+                  backgroundColor: 'var(--color-bg)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ fontSize: 12, fontWeight: 600 }}>Visual CSV Header Mapper ({detectedHeaders.length} columns detected)</div>
+                {detectedHeaders.map((hdr) => (
+                  <div key={hdr} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, alignItems: 'center' }}>
+                    <span style={{ fontSize: 12, fontFamily: 'monospace' }}>{hdr}</span>
+                    <select
+                      className="mf-select"
+                      value={visualMap[hdr] || ''}
+                      onChange={(e) => {
+                        const val = e.target.value
+                        const updated = { ...visualMap }
+                        if (val) updated[hdr] = val
+                        else delete updated[hdr]
+                        setVisualMap(updated)
+                        setColMapJson(JSON.stringify(updated, null, 2))
+                      }}
+                    >
+                      <option value="">(Ignore)</option>
+                      <option value="external_customer_id">external_customer_id</option>
+                      <option value="first_name">first_name</option>
+                      <option value="last_name">last_name</option>
+                      <option value="address_line_1">address_line_1</option>
+                      <option value="city">city</option>
+                      <option value="state">state</option>
+                      <option value="zip">zip</option>
+                      <option value="dob">dob</option>
+                    </select>
+                  </div>
+                ))}
+              </div>
+            )}
             <div className="mf-field">
               <label className="mf-label">Column Mapping JSON (source_column → standard_field)</label>
               <textarea
