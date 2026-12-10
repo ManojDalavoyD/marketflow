@@ -1,8 +1,11 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.api.deps import check_partner_access, get_accessible_partner_ids, require_roles
+from app.core.config import get_settings
 from app.db.session import get_db
 from app.models.partner import Partner, PartnerLayout
 from app.models.user import RoleEnum, User
@@ -14,7 +17,9 @@ from app.schemas.partner import (
     PublicPartnerOption,
 )
 from app.services.audit_service import log_audit_event
+from app.services.storage import get_storage_backend
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/partners", tags=["partners"])
 
 
@@ -31,6 +36,8 @@ def create_partner(
             detail=f"Partner with code '{payload.code}' already exists",
         )
     s3_prefix = payload.s3_landing_prefix or f"partners/{payload.code.lower()}/inbox/"
+    if not s3_prefix.endswith("/"):
+        s3_prefix = f"{s3_prefix}/"
     partner = Partner(
         code=payload.code,
         name=payload.name,
@@ -41,6 +48,17 @@ def create_partner(
     )
     db.add(partner)
     db.flush()
+
+    try:
+        settings = get_settings()
+        get_storage_backend().put_bytes(
+            settings.s3_bucket_landing,
+            s3_prefix,
+            b"",
+            "application/x-directory",
+        )
+    except Exception as exc:
+        logger.warning("Could not auto-create landing prefix %s: %s", s3_prefix, exc)
     log_audit_event(
         db,
         actor=admin_user,

@@ -80,6 +80,9 @@ class LocalStorageBackend:
         content_type: str = "application/octet-stream",
     ) -> str:
         path = self._path(bucket, key)
+        if key.endswith("/"):
+            path.mkdir(parents=True, exist_ok=True)
+            return f"local://{bucket}/{key}"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         return f"local://{bucket}/{key}"
