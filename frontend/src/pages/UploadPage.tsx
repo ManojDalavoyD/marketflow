@@ -36,6 +36,7 @@ export function UploadPage() {
   const [partners, setPartners] = useState<PartnerItem[]>([])
   const [partnerId, setPartnerId] = useState('')
   const [layouts, setLayouts] = useState<LayoutItem[]>([])
+  const [layoutsLoading, setLayoutsLoading] = useState(true)
   const [ruleSets, setRuleSets] = useState<RuleSetItem[]>([])
   const [suppLists, setSuppLists] = useState<SuppressionListItem[]>([])
   const [campaigns, setCampaigns] = useState<
@@ -118,7 +119,21 @@ export function UploadPage() {
 
   useEffect(() => {
     if (!partnerId) return
-    apiRequest<LayoutItem[]>(`/api/v1/partners/${partnerId}/layouts`).then(setLayouts).catch(() => setLayouts([]))
+    let cancelled = false
+    setLayoutsLoading(true)
+    apiRequest<LayoutItem[]>(`/api/v1/partners/${partnerId}/layouts`)
+      .then((res) => {
+        if (!cancelled) setLayouts(res)
+      })
+      .catch(() => {
+        if (!cancelled) setLayouts([])
+      })
+      .finally(() => {
+        if (!cancelled) setLayoutsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
   }, [partnerId])
 
   async function handleUpload(e: FormEvent) {
@@ -280,7 +295,7 @@ export function UploadPage() {
                 </option>
               ))}
             </Select>
-            {partnerId && !layouts.some((l) => l.is_active) && (
+            {!layoutsLoading && partnerId && !layouts.some((l) => l.is_active) && (
               <div
                 style={{
                   padding: '10px 12px',
