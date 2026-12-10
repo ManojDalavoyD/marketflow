@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Shield, Eye, EyeOff, UserPlus, LogIn, CheckCircle2 } from 'lucide-react'
 import { apiRequest } from '../api/client'
+import { BrandLogo } from '../components/BrandLogo'
 import { Button, Input, Select } from '../components/ui'
 import { useAuth, type RoleName } from '../context/AuthContext'
 
@@ -171,14 +172,17 @@ export function LoginPage() {
       }}
     >
       <div className="mf-card" style={{ width: '100%', maxWidth: 560 }}>
-        <div style={{ marginBottom: 20 }}>
-          <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--color-primary)', textTransform: 'uppercase' }}>
-            LBG Direct Mail Platform
+        <div style={{ marginBottom: 20, display: 'flex', alignItems: 'center', gap: 14 }}>
+          <BrandLogo size={42} variant="light" />
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--color-primary)', textTransform: 'uppercase' }}>
+              LBG Direct Mail Platform
+            </div>
+            <h1 style={{ marginTop: 2 }}>MarketFlow Access Portal</h1>
+            <p style={{ fontSize: 13, color: 'var(--color-text-secondary)', marginTop: 4 }}>
+              Enterprise data hygiene, tolerance control &amp; campaign mail optimization
+            </p>
           </div>
-          <h1 style={{ marginTop: 4 }}>MarketFlow Access Portal</h1>
-          <p style={{ fontSize: 13, color: 'var(--color-text-secondary)', marginTop: 4 }}>
-            Enterprise data hygiene, tolerance control &amp; campaign mail optimization
-          </p>
         </div>
 
         {/* Mode Switcher */}
