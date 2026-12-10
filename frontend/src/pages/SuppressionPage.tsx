@@ -1,6 +1,21 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { apiRequest } from '../api/client'
 import { Button, Card, EmptyState, FileDropzone, Input, Select, StatusBadge, useToast } from '../components/ui'
+import { useAuth } from '../context/AuthContext'
+
+const US_STATES: Array<[string, string]> = [
+  ['AL', 'Alabama'], ['AK', 'Alaska'], ['AZ', 'Arizona'], ['AR', 'Arkansas'], ['CA', 'California'],
+  ['CO', 'Colorado'], ['CT', 'Connecticut'], ['DE', 'Delaware'], ['DC', 'District of Columbia'], ['FL', 'Florida'],
+  ['GA', 'Georgia'], ['HI', 'Hawaii'], ['ID', 'Idaho'], ['IL', 'Illinois'], ['IN', 'Indiana'],
+  ['IA', 'Iowa'], ['KS', 'Kansas'], ['KY', 'Kentucky'], ['LA', 'Louisiana'], ['ME', 'Maine'],
+  ['MD', 'Maryland'], ['MA', 'Massachusetts'], ['MI', 'Michigan'], ['MN', 'Minnesota'], ['MS', 'Mississippi'],
+  ['MO', 'Missouri'], ['MT', 'Montana'], ['NE', 'Nebraska'], ['NV', 'Nevada'], ['NH', 'New Hampshire'],
+  ['NJ', 'New Jersey'], ['NM', 'New Mexico'], ['NY', 'New York'], ['NC', 'North Carolina'], ['ND', 'North Dakota'],
+  ['OH', 'Ohio'], ['OK', 'Oklahoma'], ['OR', 'Oregon'], ['PA', 'Pennsylvania'], ['RI', 'Rhode Island'],
+  ['SC', 'South Carolina'], ['SD', 'South Dakota'], ['TN', 'Tennessee'], ['TX', 'Texas'], ['UT', 'Utah'],
+  ['VT', 'Vermont'], ['VA', 'Virginia'], ['WA', 'Washington'], ['WV', 'West Virginia'], ['WI', 'Wisconsin'],
+  ['WY', 'Wyoming'],
+]
 
 interface SuppressionListItem {
   id: number
@@ -18,16 +33,22 @@ interface ExclusionItem {
   product_code: string
   excluded_state: string
   reason: string
+  valid_until: string | null
 }
 
 export function SuppressionPage() {
+  const { user } = useAuth()
   const { notify } = useToast()
+  const today = new Date().toISOString().slice(0, 10)
   const [lists, setLists] = useState<SuppressionListItem[]>([])
   const [exclusions, setExclusions] = useState<ExclusionItem[]>([])
 
-  const [productCode, setProductCode] = useState('TERM_LIFE_A')
-  const [excludedState, setExcludedState] = useState('NY')
+  const [productCode, setProductCode] = useState('TERM_LIFE')
+  const [selectedStates, setSelectedStates] = useState<string[]>(['NY'])
+  const [stateSearch, setStateSearch] = useState('')
+  const [stateDropdownOpen, setStateDropdownOpen] = useState(false)
   const [reason, setReason] = useState('Product not filed in state')
+  const [validUntil, setValidUntil] = useState('')
 
   const [listType, setListType] = useState('DO_NOT_MAIL')
   const [sourceMode, setSourceMode] = useState<'database' | 'csv'>('database')
@@ -45,19 +66,35 @@ export function SuppressionPage() {
 
   async function addExclusion(e: FormEvent) {
     e.preventDefault()
+    if (selectedStates.length === 0) {
+      notify('error', 'Select at least one US state to exclude.')
+      return
+    }
     try {
-      await apiRequest('/api/v1/suppression/exclusions', {
+      await apiRequest('/api/v1/suppression/exclusions/bulk', {
         method: 'POST',
         body: JSON.stringify({
           product_code: productCode,
-          excluded_state: excludedState.toUpperCase(),
+          excluded_states: selectedStates,
           reason,
+          valid_until: validUntil || null,
         }),
       })
-      notify('success', 'State/product exclusion created')
+      notify('success', `Saved state exclusion rules for ${selectedStates.join(', ')}`)
+      setStateDropdownOpen(false)
       load()
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Failed to create exclusion')
+    }
+  }
+
+  async function removeExclusion(id: number) {
+    try {
+      await apiRequest(`/api/v1/suppression/exclusions/${id}`, { method: 'DELETE' })
+      notify('success', 'State exclusion removed')
+      load()
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Failed to remove exclusion')
     }
   }
 
@@ -171,12 +208,106 @@ export function SuppressionPage() {
           </form>
         </Card>
 
-        <Card title="Add State / Product Exclusion">
+        <Card title="Add State / Product Exclusion (Multi-State)">
           <form onSubmit={addExclusion} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
             <Input label="Product Code" value={productCode} onChange={(e) => setProductCode(e.target.value)} required />
-            <Input label="Excluded US State (2-letter)" maxLength={2} value={excludedState} onChange={(e) => setExcludedState(e.target.value)} required />
+
+            <div className="mf-field">
+              <label className="mf-label">Excluded US States ({selectedStates.length} selected)</label>
+              <button
+                type="button"
+                className="mf-select"
+                style={{ textAlign: 'left', cursor: 'pointer', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}
+                onClick={() => setStateDropdownOpen((o) => !o)}
+              >
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  {selectedStates.length === 0 ? 'Select US states...' : selectedStates.join(', ')}
+                </span>
+                <span>{stateDropdownOpen ? '▲' : '▼'}</span>
+              </button>
+              {stateDropdownOpen && (
+                <div
+                  style={{
+                    marginTop: 6,
+                    padding: 10,
+                    border: '1px solid var(--color-border)',
+                    borderRadius: 8,
+                    backgroundColor: '#FFFFFF',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                    <Input
+                      label=""
+                      placeholder="Filter states (e.g. NY, Florida)..."
+                      value={stateSearch}
+                      onChange={(e) => setStateSearch(e.target.value)}
+                    />
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => setSelectedStates(US_STATES.map(([code]) => code))}
+                    >
+                      All
+                    </Button>
+                    <Button type="button" variant="secondary" onClick={() => setSelectedStates([])}>
+                      Clear
+                    </Button>
+                  </div>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(3, 1fr)',
+                      gap: 6,
+                      maxHeight: 180,
+                      overflowY: 'auto',
+                    }}
+                  >
+                    {US_STATES.filter(
+                      ([code, name]) =>
+                        !stateSearch.trim() ||
+                        code.toLowerCase().includes(stateSearch.toLowerCase()) ||
+                        name.toLowerCase().includes(stateSearch.toLowerCase()),
+                    ).map(([code, name]) => {
+                      const checked = selectedStates.includes(code)
+                      return (
+                        <label
+                          key={code}
+                          style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() =>
+                              setSelectedStates((prev) =>
+                                checked ? prev.filter((s) => s !== code) : [...prev, code],
+                              )
+                            }
+                          />
+                          <span>
+                            <strong>{code}</strong> · {name}
+                          </span>
+                        </label>
+                      )
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <Input label="Regulatory Reason" value={reason} onChange={(e) => setReason(e.target.value)} required />
-            <Button type="submit" variant="secondary">Add Exclusion Rule</Button>
+            <Input
+              label="Active Until (optional expiry date)"
+              type="date"
+              min={today}
+              value={validUntil}
+              onChange={(e) => setValidUntil(e.target.value)}
+            />
+            <Button type="submit" variant="secondary">
+              Save Exclusion Rules ({selectedStates.length} States)
+            </Button>
           </form>
         </Card>
       </div>
@@ -212,7 +343,7 @@ export function SuppressionPage() {
           <div className="mf-table-wrap">
             <table className="mf-table">
               <thead>
-                <tr><th>Product</th><th>State</th><th>Reason</th></tr>
+                <tr><th>Product</th><th>State</th><th>Reason</th><th>Valid Until</th>{(user?.role === 'Admin' || user?.role === 'Data Operations') && <th>Action</th>}</tr>
               </thead>
               <tbody>
                 {exclusions.map((ex) => (
@@ -220,6 +351,24 @@ export function SuppressionPage() {
                     <td style={{ fontWeight: 600 }}>{ex.product_code}</td>
                     <td><StatusBadge status={ex.excluded_state} /></td>
                     <td>{ex.reason}</td>
+                    <td style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>{ex.valid_until || 'Permanent'}</td>
+                    {(user?.role === 'Admin' || user?.role === 'Data Operations') && (
+                      <td>
+                        <button
+                          type="button"
+                          onClick={() => removeExclusion(ex.id)}
+                          style={{
+                            fontSize: 12,
+                            color: 'var(--color-danger)',
+                            background: 'transparent',
+                            border: 'none',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

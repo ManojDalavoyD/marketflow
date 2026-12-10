@@ -194,7 +194,9 @@ def _load_active_suppression_map(
     return supp_map
 
 
-def _load_excluded_states(db: Session, product_code: str) -> set[str]:
+def _load_excluded_states(
+    db: Session, product_code: str, as_of_date: date | None = None
+) -> set[str]:
     rows = (
         db.query(StateProductExclusion)
         .filter(
@@ -203,7 +205,12 @@ def _load_excluded_states(db: Session, product_code: str) -> set[str]:
         )
         .all()
     )
-    return {r.excluded_state.upper() for r in rows}
+    check_date = as_of_date or date.today()
+    return {
+        r.excluded_state.upper()
+        for r in rows
+        if r.valid_until is None or r.valid_until >= check_date
+    }
 
 
 def _record_step_metric(
@@ -601,7 +608,7 @@ def execute_pipeline_for_run(
             job_suppression_list_id=run.job_suppression_list_id,
             job_suppression_list_ids=run.job_suppression_list_ids,
         )
-        excl_states = _load_excluded_states(db, run.product_code)
+        excl_states = _load_excluded_states(db, run.product_code, run.received_date)
         df, supp_reasons = step_suppress(df, supp_map, excl_states)
         rej_cnt = sum(supp_reasons.values())
         if _record_step_metric(

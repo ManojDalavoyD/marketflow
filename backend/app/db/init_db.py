@@ -76,6 +76,11 @@ def init_db() -> None:
                 conn.execute(text("ALTER TABLE runs ADD COLUMN job_suppression_list_id INTEGER"))
             if "job_suppression_list_ids" not in run_cols:
                 conn.execute(text("ALTER TABLE runs ADD COLUMN job_suppression_list_ids JSON NOT NULL DEFAULT '[]'"))
+    if "state_product_exclusions" in inspector.get_table_names():
+        excl_cols = {c["name"] for c in inspector.get_columns("state_product_exclusions")}
+        with engine.begin() as conn:
+            if "valid_until" not in excl_cols:
+                conn.execute(text("ALTER TABLE state_product_exclusions ADD COLUMN valid_until DATE"))
 
 
 def seed_initial_data() -> None:
