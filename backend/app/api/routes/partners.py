@@ -11,6 +11,7 @@ from app.schemas.partner import (
     PartnerLayoutCreate,
     PartnerLayoutResponse,
     PartnerResponse,
+    PublicPartnerOption,
 )
 from app.services.audit_service import log_audit_event
 
@@ -52,6 +53,17 @@ def create_partner(
     db.commit()
     db.refresh(partner)
     return partner
+
+
+@router.get("/public", response_model=list[PublicPartnerOption])
+def list_public_active_partners(db: Session = Depends(get_db)) -> list[Partner]:
+    """Public signup helper: return active partner IDs, codes, and names (no sensitive metadata)."""
+    return (
+        db.query(Partner)
+        .filter(Partner.is_active.is_(True))
+        .order_by(Partner.name, Partner.id)
+        .all()
+    )
 
 
 @router.get("", response_model=list[PartnerResponse])

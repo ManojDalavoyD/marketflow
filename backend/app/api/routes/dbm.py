@@ -11,7 +11,11 @@ from app.db.session import get_db
 from app.models.dbm import DbmJobReport, DbmVerificationStatusEnum
 from app.models.run import RecordLineage
 from app.models.user import RoleEnum, User
-from app.services.ai_propensity_service import predict_record_conversion
+from app.services.ai_propensity_service import (
+    compute_age_from_dob,
+    evaluate_experimental_us_state_ml,
+    predict_record_conversion,
+)
 from app.services.audit_service import log_audit_event
 
 router = APIRouter(prefix="/api/v1/dbm", tags=["dbm-reports"])
@@ -56,10 +60,14 @@ class DbmRecordPrediction(BaseModel):
     likely_to_convert: bool
     conversion_tier: str
     ai_rationale: str
+    ml_probability: float | None = None
+    ml_likely: bool | None = None
+    ml_reason: str | None = None
 
 
 class DbmReportDetailResponse(DbmReportSummaryResponse):
     record_predictions: list[DbmRecordPrediction]
+    experimental_ml_summary: dict[str, Any] = {}
 
 
 class DbmVerifyRequest(BaseModel):
@@ -101,12 +109,15 @@ def get_dbm_report_detail(
         .all()
     )
     predictions: list[DbmRecordPrediction] = []
+    ml_inputs: list[dict[str, Any]] = []
     for row in lineage_rows:
         raw_pii = {
             "first_name": decrypt_pii(row.encrypted_first_name),
             "last_name": decrypt_pii(row.encrypted_last_name),
         }
         masked_pii = format_pii_record(raw_pii, current_user.role)
+        age_val = compute_age_from_dob(decrypt_pii(row.encrypted_dob))
+        ml_inputs.append({"age": age_val, "state": row.state, "final_status": row.final_status})
         ai = predict_record_conversion(
             dpv_status=row.dpv_status,
             ncoa_updated=row.ncoa_updated,
@@ -135,8 +146,18 @@ def get_dbm_report_detail(
             )
         )
 
+    ml_preds, ml_summary = evaluate_experimental_us_state_ml(ml_inputs)
+    for pred_obj, ml_res in zip(predictions, ml_preds):
+        pred_obj.ml_probability = ml_res["ml_probability"]
+        pred_obj.ml_likely = ml_res["ml_likely"]
+        pred_obj.ml_reason = ml_res["ml_reason"]
+
     base = DbmReportSummaryResponse.model_validate(report)
-    return DbmReportDetailResponse(**base.model_dump(), record_predictions=predictions)
+    return DbmReportDetailResponse(
+        **base.model_dump(),
+        record_predictions=predictions,
+        experimental_ml_summary=ml_summary,
+    )
 
 
 @router.post("/reports/{run_id}/verify", response_model=DbmReportSummaryResponse)

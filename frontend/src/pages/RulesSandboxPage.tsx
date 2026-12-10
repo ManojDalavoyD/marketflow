@@ -21,17 +21,28 @@ interface SandboxResult {
   sandbox_steps: Array<{ step_name: string; in_count: number; rejected_count: number; tolerance_status: string }>
 }
 
+interface JobOption {
+  id: number
+  partner_id: number
+  campaign_code: string
+  file_name: string
+  total_in: number
+  total_mailable: number
+  status: string
+}
+
 export function RulesSandboxPage() {
   const { notify } = useToast()
   const today = new Date().toISOString().slice(0, 10)
   const [ruleSets, setRuleSets] = useState<RuleSetItem[]>([])
   const [partners, setPartners] = useState<Array<{ id: number; code: string; name: string }>>([])
+  const [jobs, setJobs] = useState<JobOption[]>([])
   const [partnerId, setPartnerId] = useState('')
   const [name, setName] = useState('Standard Rules v2')
   const [effectiveFrom, setEffectiveFrom] = useState(today)
   const [dedupeLevel, setDedupeLevel] = useState<'household' | 'individual'>('household')
   const [stopPct, setStopPct] = useState('8.0')
-  const [sandboxRunId, setSandboxRunId] = useState('1')
+  const [sandboxRunId, setSandboxRunId] = useState('')
   const [sandboxQtyCap, setSandboxQtyCap] = useState('1')
   const [sandboxResult, setSandboxResult] = useState<SandboxResult | null>(null)
 
@@ -40,6 +51,14 @@ export function RulesSandboxPage() {
     apiRequest<Array<{ id: number; code: string; name: string }>>('/api/v1/partners')
       .then(setPartners)
       .catch(() => setPartners([]))
+    apiRequest<JobOption[]>('/api/v1/runs')
+      .then((data) => {
+        setJobs(data)
+        if (data.length > 0 && !sandboxRunId) {
+          setSandboxRunId(String(data[0].id))
+        }
+      })
+      .catch(() => setJobs([]))
   }
 
   useEffect(load, [])
@@ -128,9 +147,28 @@ export function RulesSandboxPage() {
 
         <Card title="Rules Sandbox (Dry-Run Comparison)">
           <form onSubmit={runSandbox} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <Input label="Past Run ID" type="number" value={sandboxRunId} onChange={(e) => setSandboxRunId(e.target.value)} required />
+            <Select
+              label="Baseline Job"
+              value={sandboxRunId}
+              onChange={(e) => setSandboxRunId(e.target.value)}
+              required
+            >
+              {jobs.length === 0 ? (
+                <option value="">No jobs available yet</option>
+              ) : (
+                jobs.map((j) => {
+                  const p = partners.find((pt) => pt.id === j.partner_id)
+                  const pLabel = p ? p.code : `Partner #${j.partner_id}`
+                  return (
+                    <option key={j.id} value={j.id}>
+                      Job #{j.id} · {pLabel} · {j.campaign_code} ({j.total_in} in → {j.total_mailable} mailable)
+                    </option>
+                  )
+                })
+              )}
+            </Select>
             <Input label="Test Mail Quantity Cap" type="number" value={sandboxQtyCap} onChange={(e) => setSandboxQtyCap(e.target.value)} required />
-            <Button type="submit" variant="secondary">Run What-If Sandbox</Button>
+            <Button type="submit" variant="secondary" disabled={!sandboxRunId}>Run What-If Sandbox</Button>
           </form>
 
           {sandboxResult && (

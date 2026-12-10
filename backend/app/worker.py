@@ -20,6 +20,10 @@ celery_app.conf.update(
     timezone="UTC",
     enable_utc=True,
     beat_schedule={
+        "consume-sqs-s3-intake": {
+            "task": "app.worker.consume_sqs_intake_task",
+            "schedule": crontab(minute="*"),
+        },
         "poll-partner-s3-landing": {
             "task": "app.worker.poll_landing_buckets_task",
             "schedule": crontab(minute="*/15"),
@@ -44,6 +48,18 @@ def execute_run_task(run_id: int, override_stop: bool = False) -> dict[str, str 
             return {"status": "not_found", "run_id": run_id}
         result = execute_pipeline_for_run(db, run=run, actor=None, override_stop=override_stop)
         return {"run_id": result.id, "status": result.status.value}
+    finally:
+        db.close()
+
+
+@celery_app.task(name="app.worker.consume_sqs_intake_task")
+def consume_sqs_intake_task() -> dict[str, int]:
+    from app.services.intake_service import consume_sqs_intake_events
+
+    db = SessionLocal()
+    try:
+        runs = consume_sqs_intake_events(db)
+        return {"runs_triggered": len(runs)}
     finally:
         db.close()
 

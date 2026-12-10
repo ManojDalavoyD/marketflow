@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     s3_bucket_raw: str = "marketflow-raw"
     s3_bucket_outputs: str = "marketflow-outputs"
     s3_bucket_reference: str = "marketflow-reference"
+    sqs_intake_queue_url: str = ""
 
     notification_backend: str = "smtp"
     smtp_host: str = "localhost"

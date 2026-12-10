@@ -1,5 +1,11 @@
 import math
+from datetime import date
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
+
+import joblib
+import pandas as pd
 
 
 def predict_record_conversion(
@@ -93,4 +99,125 @@ def summarize_run_ai_propensity(predictions: list[dict[str, Any]]) -> dict[str, 
         "high_tier_count": high_cnt,
         "medium_tier_count": med_cnt,
         "low_tier_count": low_cnt,
+    }
+
+
+_ML_MODEL_PATH = Path(__file__).resolve().parent.parent / "ml" / "us_state_propensity_model.joblib"
+
+
+@lru_cache
+def _load_us_state_ml_model() -> Any | None:
+    if not _ML_MODEL_PATH.is_file():
+        return None
+    try:
+        return joblib.load(_ML_MODEL_PATH)
+    except Exception:
+        return None
+
+
+def compute_age_from_dob(dob_str: str | None) -> int | None:
+    """Parse YYYY-MM-DD DOB string into integer age."""
+    if not dob_str:
+        return None
+    try:
+        born = date.fromisoformat(str(dob_str).strip()[:10])
+        today = date.today()
+        return today.year - born.year - ((today.month, today.day) < (born.month, born.day))
+    except ValueError:
+        return None
+
+
+def evaluate_experimental_us_state_ml(
+    records: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Run the separate experimental US-State HistGradientBoosting model on MarketFlow records."""
+    model = _load_us_state_ml_model()
+    status_note = (
+        "Experimental Beta Model (HistGradientBoosting, ROC-AUC 0.8315 on 381k Insurance Cross-Sell records). "
+        "Evaluates real MarketFlow Age & US State; kept separate until calibrated on LBG historical conversion outcomes."
+    )
+    if model is None:
+        empty_preds = [
+            {"ml_probability": None, "ml_likely": None, "ml_reason": "ML model artifact not loaded"}
+            for _ in records
+        ]
+        return empty_preds, {
+            "available": False,
+            "model_name": "us_state_propensity_hgb_beta",
+            "status_note": status_note,
+            "state_breakdown": [],
+        }
+
+    mailable_indices: list[int] = []
+    feature_rows: list[dict[str, Any]] = []
+    for idx, rec in enumerate(records):
+        if rec.get("final_status") == "MAILABLE":
+            mailable_indices.append(idx)
+            age_val = rec.get("age") if rec.get("age") is not None else 40
+            state_val = (rec.get("state") or "OTHER").strip().upper()
+            feature_rows.append(
+                {
+                    "age": float(age_val),
+                    "state": state_val,
+                    "previously_insured": 0,
+                }
+            )
+
+    preds_out: list[dict[str, Any]] = [
+        {
+            "ml_probability": 0.0,
+            "ml_likely": False,
+            "ml_reason": f"Excluded before ML scoring ({rec.get('final_status') or 'REJECTED'})",
+        }
+        for rec in records
+    ]
+
+    state_stats: dict[str, dict[str, Any]] = {}
+    if feature_rows:
+        df_feat = pd.DataFrame(feature_rows)[["age", "state", "previously_insured"]]
+        probs = model.predict_proba(df_feat)[:, 1]
+        for pos, rec_idx in enumerate(mailable_indices):
+            prob = round(float(probs[pos]), 4)
+            likely = prob >= 0.25
+            age_used = int(feature_rows[pos]["age"])
+            st_used = str(feature_rows[pos]["state"])
+            has_dob = records[rec_idx].get("age") is not None
+            reason = (
+                f"State={st_used}, Age={age_used}{' (DOB)' if has_dob else ' (default)'} "
+                f"→ {'Likely (>=25%)' if likely else 'Unlikely (<25%)'} · pending LBG calibration"
+            )
+            preds_out[rec_idx] = {
+                "ml_probability": prob,
+                "ml_likely": likely,
+                "ml_reason": reason,
+            }
+            bucket = state_stats.setdefault(
+                st_used, {"state": st_used, "count": 0, "likely_count": 0, "prob_sum": 0.0}
+            )
+            bucket["count"] += 1
+            bucket["likely_count"] += 1 if likely else 0
+            bucket["prob_sum"] += prob
+
+    state_breakdown = sorted(
+        [
+            {
+                "state": s["state"],
+                "count": s["count"],
+                "likely_count": s["likely_count"],
+                "avg_prob_pct": round((s["prob_sum"] / s["count"]) * 100.0, 1),
+            }
+            for s in state_stats.values()
+        ],
+        key=lambda x: x["avg_prob_pct"],
+        reverse=True,
+    )
+
+    return preds_out, {
+        "available": True,
+        "model_name": "HistGradientBoosting (US-State Beta)",
+        "threshold_pct": 25.0,
+        "evaluated_count": len(feature_rows),
+        "likely_count": sum(s["likely_count"] for s in state_stats.values()),
+        "status_note": status_note,
+        "state_breakdown": state_breakdown,
     }
