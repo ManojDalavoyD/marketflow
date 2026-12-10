@@ -46,7 +46,7 @@ export function CampaignsPage() {
   const [holdoutPct, setHoldoutPct] = useState('5')
   const [allowedStates, setAllowedStates] = useState<string[]>([])
   const [statesOpen, setStatesOpen] = useState(false)
-  const [hoveredCampaignId, setHoveredCampaignId] = useState<number | null>(null)
+  const [hoveredPopup, setHoveredPopup] = useState<{ campaign: CampaignItem; top: number; left: number } | null>(null)
 
   const partnerMap = Object.fromEntries(partners.map((p) => [p.id, `${p.name} (${p.code})`]))
 
@@ -216,51 +216,19 @@ export function CampaignsPage() {
               </thead>
               <tbody>
                 {campaigns.map((c) => (
-                  <tr
-                    key={c.id}
-                    onMouseEnter={() => setHoveredCampaignId(c.id)}
-                    onMouseLeave={() => setHoveredCampaignId((prev) => (prev === c.id ? null : prev))}
-                  >
-                    <td style={{ position: 'relative' }}>
-                      <div style={{ fontWeight: 600, color: 'var(--color-primary)', cursor: 'default' }}>
+                  <tr key={c.id}>
+                    <td>
+                      <div
+                        style={{ fontWeight: 600, color: 'var(--color-primary)', cursor: 'default', display: 'inline-block' }}
+                        onMouseEnter={(e) => {
+                          const rect = e.currentTarget.getBoundingClientRect()
+                          setHoveredPopup({ campaign: c, top: rect.bottom + 6, left: rect.left })
+                        }}
+                        onMouseLeave={() => setHoveredPopup((prev) => (prev?.campaign.id === c.id ? null : prev))}
+                      >
                         {c.campaign_code}
                       </div>
                       <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>{c.name}</div>
-                      {hoveredCampaignId === c.id && (
-                        <div
-                          style={{
-                            position: 'absolute',
-                            top: '100%',
-                            left: 0,
-                            zIndex: 30,
-                            width: 280,
-                            padding: 12,
-                            marginTop: 4,
-                            backgroundColor: '#FFFFFF',
-                            border: '1px solid var(--color-border)',
-                            borderRadius: 10,
-                            boxShadow: '0 8px 24px rgba(15, 23, 42, 0.14)',
-                            fontSize: 12,
-                            lineHeight: 1.5,
-                            pointerEvents: 'none',
-                          }}
-                        >
-                          <div style={{ fontWeight: 600, color: 'var(--color-navy)', marginBottom: 4 }}>
-                            {c.campaign_code} · {c.status}
-                          </div>
-                          <div>
-                            <strong>Partner:</strong>{' '}
-                            {c.partner_id ? partnerMap[c.partner_id] || `Partner #${c.partner_id}` : 'All Partners (Multi-Partner)'}
-                          </div>
-                          <div>
-                            <strong>Product:</strong> {c.product_code} · <strong>Holdout:</strong> {c.control_holdout_pct}%
-                          </div>
-                          <div>
-                            <strong>Remaining Cap:</strong>{' '}
-                            {c.remaining_volume !== null ? c.remaining_volume.toLocaleString() : 'Unlimited'}
-                          </div>
-                        </div>
-                      )}
                     </td>
                     <td>{c.product_code}</td>
                     <td>{c.run_count} jobs</td>
@@ -292,6 +260,45 @@ export function CampaignsPage() {
           </div>
         )}
       </Card>
+      {hoveredPopup && (
+        <div
+          style={{
+            position: 'fixed',
+            top: hoveredPopup.top,
+            left: hoveredPopup.left,
+            zIndex: 50,
+            width: 280,
+            padding: 12,
+            backgroundColor: '#FFFFFF',
+            border: '1px solid var(--color-border)',
+            borderRadius: 10,
+            boxShadow: '0 8px 24px rgba(15, 23, 42, 0.14)',
+            fontSize: 12,
+            lineHeight: 1.5,
+            pointerEvents: 'none',
+          }}
+        >
+          <div style={{ fontWeight: 600, color: 'var(--color-navy)', marginBottom: 4 }}>
+            {hoveredPopup.campaign.campaign_code} · {hoveredPopup.campaign.status}
+          </div>
+          <div>
+            <strong>Partner:</strong>{' '}
+            {hoveredPopup.campaign.partner_id
+              ? partnerMap[hoveredPopup.campaign.partner_id] || `Partner #${hoveredPopup.campaign.partner_id}`
+              : 'All Partners (Multi-Partner)'}
+          </div>
+          <div>
+            <strong>Product:</strong> {hoveredPopup.campaign.product_code} · <strong>Holdout:</strong>{' '}
+            {hoveredPopup.campaign.control_holdout_pct}%
+          </div>
+          <div>
+            <strong>Remaining Cap:</strong>{' '}
+            {hoveredPopup.campaign.remaining_volume !== null
+              ? hoveredPopup.campaign.remaining_volume.toLocaleString()
+              : 'Unlimited'}
+          </div>
+        </div>
+      )}
     </div>
   )
 }
