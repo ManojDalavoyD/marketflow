@@ -1,6 +1,53 @@
 # MarketFlow — Deployment & Operations Guide
 
-## 1. Live AWS Environment (`ap-southeast-2`, Account `814389022130`)
+## 1. Deployment & AWS Runtime Diagram
+
+```mermaid
+flowchart LR
+    subgraph Dev["Developer & GitHub"]
+        Code["Feature Branch\npytest · ruff · npm run build"] -->|PR| DevBr["dev / main"]
+        DevBr -->|Docker Build & Push| ECR["Amazon ECR\napi:latest · frontend:latest"]
+        TF["Terraform IaC\ninfra/terraform/"] -->|terraform apply| AWS
+    end
+
+    subgraph AWS["AWS ap-southeast-2 (Account 814389022130)"]
+        ALB["Application Load Balancer\n/ -> frontend · /api -> api"]
+        subgraph ECS["ECS Fargate (marketflow-dev-cluster)"]
+            FE["marketflow-dev-frontend\nNginx + React SPA"]
+            API["marketflow-dev-api\nFastAPI + OpenAPI"]
+            WRK["marketflow-dev-worker\nCelery Polars Pipeline"]
+            BEAT["marketflow-dev-beat\nSQS S3 Poller (60s)"]
+        end
+        subgraph Data["Private VPC & Managed Services"]
+            SM["Secrets Manager\nmarketflow-dev/app-secrets"]
+            RDS1[("Company RDS\nPostgreSQL 16")]
+            RDS2[("Acxiom RDS\nPostgreSQL 16")]
+            S3["Amazon S3\nlanding · raw · outputs · ref"]
+            SQS["Amazon SQS\ns3-intake-events"]
+            SES["Amazon SES\nPartner & DBM Mail"]
+            SSM["SSM Bastion\npgAdmin Port-Forward"]
+        end
+    end
+
+    ECR -->|Pull Images| ECS
+    ALB --> FE
+    ALB --> API
+    S3 -->|ObjectCreated| SQS --> BEAT --> WRK
+    API --> WRK
+    API --> RDS1
+    API --> RDS2
+    WRK --> RDS1
+    WRK --> RDS2
+    WRK --> S3
+    WRK --> SES
+    SM -.-> ECS
+    SSM -.-> RDS1
+    SSM -.-> RDS2
+```
+
+---
+
+## 2. Live AWS Environment (`ap-southeast-2`, Account `814389022130`)
 - **Web UI (ALB):** `http://marketflow-dev-alb-1217732477.ap-southeast-2.elb.amazonaws.com/`
 - **Swagger / OpenAPI:** `http://marketflow-dev-alb-1217732477.ap-southeast-2.elb.amazonaws.com/docs`
 - **Health Check:** `http://marketflow-dev-alb-1217732477.ap-southeast-2.elb.amazonaws.com/health`
