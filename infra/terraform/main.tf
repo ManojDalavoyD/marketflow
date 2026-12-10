@@ -138,7 +138,7 @@ resource "aws_security_group" "data" {
     from_port       = 5432
     to_port         = 5432
     protocol        = "tcp"
-    security_groups = [aws_security_group.ecs.id]
+    security_groups = [aws_security_group.ecs.id, aws_security_group.ssm_bastion.id]
   }
   ingress {
     from_port       = 6379
@@ -656,5 +656,58 @@ resource "aws_ecs_service" "beat" {
     subnets          = aws_subnet.public[*].id
     security_groups  = [aws_security_group.ecs.id]
     assign_public_ip = true
+  }
+}
+
+# ── SSM Bastion (zero inbound ports; secure port-forwarding to private RDS) ───
+data "aws_ssm_parameter" "al2023_x86_ami" {
+  name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
+}
+
+resource "aws_security_group" "ssm_bastion" {
+  name        = "${local.name_prefix}-ssm-bastion-sg"
+  description = "Zero-inbound SG for SSM Session Manager bastion to reach private RDS"
+  vpc_id      = aws_vpc.main.id
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_iam_role" "ssm_bastion" {
+  name = "${local.name_prefix}-ssm-bastion-role"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ec2.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "ssm_bastion_core" {
+  role       = aws_iam_role.ssm_bastion.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+resource "aws_iam_instance_profile" "ssm_bastion" {
+  name = "${local.name_prefix}-ssm-bastion-profile"
+  role = aws_iam_role.ssm_bastion.name
+}
+
+resource "aws_instance" "ssm_bastion" {
+  ami                         = data.aws_ssm_parameter.al2023_x86_ami.value
+  instance_type               = "t3.micro"
+  subnet_id                   = aws_subnet.public[0].id
+  vpc_security_group_ids      = [aws_security_group.ssm_bastion.id]
+  iam_instance_profile        = aws_iam_instance_profile.ssm_bastion.name
+  associate_public_ip_address = true
+
+  tags = {
+    Name = "${local.name_prefix}-ssm-bastion"
   }
 }
