@@ -80,6 +80,12 @@ def init_db() -> None:
 
 def seed_initial_data() -> None:
     """Seed initial enterprise users, partner, layout, baseline rules, and US CASS/NCOA reference tables."""
+    from app.core.config import get_settings
+
+    settings = get_settings()
+    if settings.app_env.lower() == "prod" and not settings.allow_demo_seed:
+        return
+
     db = SessionLocal()
     try:
         if db.query(User).count() == 0:
