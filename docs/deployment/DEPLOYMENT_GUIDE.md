@@ -1,0 +1,89 @@
+# MarketFlow — Deployment & Operations Guide
+
+## 1. Live AWS Environment (`ap-southeast-2`, Account `814389022130`)
+- **Web UI (ALB):** `http://marketflow-dev-alb-1217732477.ap-southeast-2.elb.amazonaws.com/`
+- **Swagger / OpenAPI:** `http://marketflow-dev-alb-1217732477.ap-southeast-2.elb.amazonaws.com/docs`
+- **Health Check:** `http://marketflow-dev-alb-1217732477.ap-southeast-2.elb.amazonaws.com/health`
+- **ECS Cluster:** `marketflow-dev-cluster` (`marketflow-dev-api`, `marketflow-dev-worker`, `marketflow-dev-beat`, `marketflow-dev-frontend`)
+- **S3 Buckets:** `marketflow-dev-landing`, `marketflow-dev-raw`, `marketflow-dev-outputs`, `marketflow-dev-reference`
+- **SQS Queue:** `marketflow-dev-s3-intake-events`
+- **Secrets Manager:** `marketflow-dev/app-secrets` (`DATABASE_URL`, `ACXIOM_DATABASE_URL`, `JWT_SECRET_KEY`, `PII_ENCRYPTION_KEY`)
+
+---
+
+## 2. Infrastructure Provisioning (Terraform)
+All AWS resources are defined in `infra/terraform/`.
+
+```powershell
+cd C:\Users\manoj.d\Desktop\MarketFlow\infra\terraform
+terraform init
+terraform plan
+terraform apply
+```
+
+> [!NOTE]
+> While AWS SES is in sandbox mode in `ap-southeast-2`, verify both the sender email and any partner/DBM recipient emails in **Amazon SES → Identities**.
+
+---
+
+## 3. Build, Push & Redeploy Containers (ECR → ECS)
+
+### 3.1 Authenticate Docker to ECR
+```powershell
+aws ecr get-login-password --region ap-southeast-2 | docker login --username AWS --password-stdin 814389022130.dkr.ecr.ap-southeast-2.amazonaws.com
+```
+
+### 3.2 Build & Push Images
+```powershell
+cd C:\Users\manoj.d\Desktop\MarketFlow
+
+# Backend (shared by api, worker, and beat)
+docker build -t 814389022130.dkr.ecr.ap-southeast-2.amazonaws.com/marketflow-dev-api:latest ./backend
+docker push 814389022130.dkr.ecr.ap-southeast-2.amazonaws.com/marketflow-dev-api:latest
+
+# Frontend (Nginx + Vite production build)
+docker build -t 814389022130.dkr.ecr.ap-southeast-2.amazonaws.com/marketflow-dev-frontend:latest -f ./frontend/Dockerfile.prod ./frontend
+docker push 814389022130.dkr.ecr.ap-southeast-2.amazonaws.com/marketflow-dev-frontend:latest
+```
+
+### 3.3 Trigger ECS Rolling Deployments
+```powershell
+aws ecs update-service --cluster marketflow-dev-cluster --service marketflow-dev-api --force-new-deployment --region ap-southeast-2 --no-cli-pager
+aws ecs update-service --cluster marketflow-dev-cluster --service marketflow-dev-worker --force-new-deployment --region ap-southeast-2 --no-cli-pager
+aws ecs update-service --cluster marketflow-dev-cluster --service marketflow-dev-beat --force-new-deployment --region ap-southeast-2 --no-cli-pager
+aws ecs update-service --cluster marketflow-dev-cluster --service marketflow-dev-frontend --force-new-deployment --region ap-southeast-2 --no-cli-pager
+```
+
+---
+
+## 4. Database Operations & Private RDS Access
+
+### 4.1 One-Off Seeding Inside the Private VPC
+To append 500 bank customers (Company CRM RDS) and 500 compliance records (Acxiom RDS) without exposing RDS publicly, run an ECS Fargate task using the `api` task definition:
+```powershell
+aws ecs run-task `
+  --cluster marketflow-dev-cluster `
+  --task-definition marketflow-dev-api:4 `
+  --launch-type FARGATE `
+  --network-configuration "awsvpcConfiguration={subnets=[subnet-0ccb633ae8d20c309,subnet-0f0e6d601b6dfaa59],securityGroups=[sg-00b91a7775e866583],assignPublicIp=ENABLED}" `
+  --overrides '{"containerOverrides":[{"name":"api","command":["python","scripts/seed_more_bank_customers_and_acxiom.py"]}]}' `
+  --region ap-southeast-2
+```
+
+### 4.2 Inspecting Private RDS with pgAdmin (via SSM Bastion)
+Both RDS instances sit in private subnets (`publicly_accessible = false`). Connect locally via AWS SSM Session Manager port-forwarding (`localhost:15432` → Primary RDS, `localhost:15433` → Acxiom RDS) using credentials from `marketflow-dev/app-secrets`.
+
+---
+
+## 5. Local Development & Verification
+```powershell
+# Backend tests (40+ tests, local storage) & lint
+cd C:\Users\manoj.d\Desktop\MarketFlow\backend
+$env:STORAGE_BACKEND='local'
+..\.venv\Scripts\pytest.exe -q
+..\.venv\Scripts\ruff.exe check app tests
+
+# Frontend typecheck & production build
+cd ..\frontend
+npm run build
+```
