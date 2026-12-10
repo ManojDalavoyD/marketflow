@@ -72,9 +72,10 @@ export function UploadPage() {
   const [file, setFile] = useState<File | null>(null)
   const [uploading, setUploading] = useState(false)
 
-  // Quick Layout Mapper state (Visual + JSON)
+  // Quick Layout Mapper state (Suggestions + Manual Visual + JSON)
   const [layoutName, setLayoutName] = useState('Standard Partner CSV')
   const [detectedHeaders, setDetectedHeaders] = useState<string[]>([])
+  const [suggestedMap, setSuggestedMap] = useState<Record<string, string>>({})
   const [visualMap, setVisualMap] = useState<Record<string, string>>({})
   const [colMapJson, setColMapJson] = useState(
     JSON.stringify(
@@ -208,6 +209,7 @@ export function UploadPage() {
     setFile(picked)
     if (!picked || !picked.name.toLowerCase().endsWith('.csv')) {
       setDetectedHeaders([])
+      setSuggestedMap({})
       return
     }
     const reader = new FileReader()
@@ -222,10 +224,7 @@ export function UploadPage() {
           const guessed = guessCanonicalField(hdr)
           if (guessed) nextMap[hdr] = guessed
         }
-        setVisualMap(nextMap)
-        if (Object.keys(nextMap).length > 0) {
-          setColMapJson(JSON.stringify(nextMap, null, 2))
-        }
+        setSuggestedMap(nextMap)
       }
     }
     reader.readAsText(picked.slice(0, 8192))
@@ -605,10 +604,43 @@ export function UploadPage() {
                   gap: 8,
                 }}
               >
-                <div style={{ fontSize: 12, fontWeight: 600 }}>Visual CSV Header Mapper ({detectedHeaders.length} columns detected)</div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                  <div style={{ fontSize: 12, fontWeight: 600 }}>
+                    Auto-Map Suggestions ({Object.keys(suggestedMap).length}/{detectedHeaders.length} detected)
+                  </div>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => {
+                        setVisualMap(suggestedMap)
+                        setColMapJson(JSON.stringify(suggestedMap, null, 2))
+                        notify('success', 'Applied auto-map suggestions to layout JSON')
+                      }}
+                    >
+                      Auto-Map Suggested
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      onClick={() => {
+                        setVisualMap({})
+                      }}
+                    >
+                      Manual Config
+                    </Button>
+                  </div>
+                </div>
                 {detectedHeaders.map((hdr) => (
                   <div key={hdr} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, alignItems: 'center' }}>
-                    <span style={{ fontSize: 12, fontFamily: 'monospace' }}>{hdr}</span>
+                    <div>
+                      <span style={{ fontSize: 12, fontFamily: 'monospace' }}>{hdr}</span>
+                      {suggestedMap[hdr] && (
+                        <div style={{ fontSize: 11, color: 'var(--color-primary)' }}>
+                          Suggested: {suggestedMap[hdr]}
+                        </div>
+                      )}
+                    </div>
                     <select
                       className="mf-select"
                       value={visualMap[hdr] || ''}
