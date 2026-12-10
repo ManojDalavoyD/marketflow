@@ -1,26 +1,29 @@
 # MarketFlow — Enterprise Direct-Mail Data Processing Platform
 
-MarketFlow brings partner data intake, hygiene, simulated USPS CASS/NCOA postal processing, deduplication, suppression, config-driven error-rate tolerance controls, propensity scoring, and full audit lineage in-house for LBG.
+MarketFlow brings partner data intake, hygiene, USPS CASS/NCOA postal processing, configurable deduplication & survivorship, dual-RDS compliance suppression, campaign pooling, config-driven tolerance controls, AI propensity scoring, and full audit lineage in-house for LBG.
 
 ## Architecture & Stack
-- **Backend & Pipeline:** Python 3.11+, FastAPI, **Polars** (multithreaded Arrow DataFrames), SQLAlchemy 2.0, Celery + Redis
-- **Frontend:** React 18 + TypeScript + Vite (strictly following [`docs/design/UI_DESIGN_SYSTEM.md`](docs/design/UI_DESIGN_SYSTEM.md))
-- **Storage & Services:** PostgreSQL 16, S3 / MinIO, `atmoz/sftp`, MailHog / AWS SES
-- **Infrastructure:** Docker Compose (local) & AWS Terraform IaC (`infra/terraform/` for `dev`, `qa`, `prod`)
+- **Backend & Pipeline:** Python 3.11, FastAPI, **Polars** (multithreaded Arrow DataFrames), SQLAlchemy 2.0, Celery + Redis
+- **Frontend:** React 18 + TypeScript + Vite ([`docs/design/UI_DESIGN_SYSTEM.md`](docs/design/UI_DESIGN_SYSTEM.md))
+- **Databases & Storage:** Dual PostgreSQL 16 RDS (Company RDS + Acxiom Vendor RDS), Amazon S3, SQS, SES, Secrets Manager
+- **Infrastructure:** Terraform IaC (`infra/terraform/`), Amazon ECS Fargate (`api`, `worker`, `beat`, `frontend`), ECR, ALB
 
 ## Key Documentation
-- [`docs/architecture/ARCHITECTURE_AND_FLOW.md`](docs/architecture/ARCHITECTURE_AND_FLOW.md)
-- [`docs/design/UI_DESIGN_SYSTEM.md`](docs/design/UI_DESIGN_SYSTEM.md)
-- [`docs/jira/RULES_SCHEMA_AND_THRESHOLDS.md`](docs/jira/RULES_SCHEMA_AND_THRESHOLDS.md)
-- [`docs/research/CASS_NCOA_RESEARCH_NOTE.md`](docs/research/CASS_NCOA_RESEARCH_NOTE.md)
-- [`docs/qa/PLANTED_ERRORS_MANIFEST.md`](docs/qa/PLANTED_ERRORS_MANIFEST.md)
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — High-level AWS & 7-stage pipeline Mermaid diagrams
+- [`docs/architecture/DATABASE_SCHEMA.md`](docs/architecture/DATABASE_SCHEMA.md) — Dual-RDS ER diagram, tables & RuleSet JSON schema
+- [`docs/architecture/TOOLS_AND_TECH_STACK.md`](docs/architecture/TOOLS_AND_TECH_STACK.md) — Complete tools, libraries & AWS services inventory
+- [`docs/deployment/DEPLOYMENT_GUIDE.md`](docs/deployment/DEPLOYMENT_GUIDE.md) — Terraform, ECR/ECS rollout, private RDS SSM access & local setup
+- [`docs/architecture/ARCHITECTURE_AND_FLOW.md`](docs/architecture/ARCHITECTURE_AND_FLOW.md) — Detailed pipeline & RBAC flow
+- [`docs/jira/RULES_SCHEMA_AND_THRESHOLDS.md`](docs/jira/RULES_SCHEMA_AND_THRESHOLDS.md) — Rules & tolerance thresholds reference
+- [`docs/research/CASS_NCOA_RESEARCH_NOTE.md`](docs/research/CASS_NCOA_RESEARCH_NOTE.md) & [`docs/qa/PLANTED_ERRORS_MANIFEST.md`](docs/qa/PLANTED_ERRORS_MANIFEST.md)
 
 ## Quick Verification
 ```powershell
-# 1. Backend tests (includes 1,050,000-row Polars benchmark)
+# 1. Backend tests & lint
 cd backend
-..\.venv\Scripts\python.exe -m pytest -v
-..\.venv\Scripts\python.exe -m ruff check app tests
+$env:STORAGE_BACKEND='local'
+..\.venv\Scripts\pytest.exe -q
+..\.venv\Scripts\ruff.exe check app tests
 
 # 2. Frontend production build
 cd ..\frontend
