@@ -64,6 +64,31 @@ interface AiPrediction {
   ai_rationale: string
 }
 
+const REASON_EXPLANATIONS: Record<string, string> = {
+  VAL_MISSING_FIELD: 'Missing required name/address/DOB field',
+  VAL_INVALID_STATE: 'Invalid 2-letter US state code',
+  VAL_INVALID_ZIP: 'Invalid 5-digit US ZIP code',
+  VAL_INVALID_DOB: 'Unparseable or invalid date of birth',
+  VAL_AGE_OUT_OF_RANGE: 'Age outside eligible range (18–85)',
+  VAL_JUNK_VALUE: 'Placeholder or junk test token detected',
+  CASS_NOT_DELIVERABLE: 'Address not matched in USPS CASS reference',
+  CASS_INVALID_UNIT: 'Missing or invalid apartment/suite unit',
+  DUP_HOUSEHOLD: 'Merged into 1 mailpiece per household roof',
+  DUP_INDIVIDUAL: 'Duplicate individual record in file',
+  DUP_CAMPAIGN_POOL: 'Already mailed in an earlier wave of this campaign',
+  SUPP_DO_NOT_MAIL: 'Matched Acxiom Do-Not-Mail opt-out list',
+  SUPP_DECEASED: 'Matched Acxiom Deceased Master File',
+  SUPP_EXISTING_CUSTOMER: 'Active policyholder in LBG CRM for this product',
+  SUPP_PRIOR_RESPONDER: 'Recent responder within cooling-off window',
+  SUPP_STATE_EXCLUDED: 'Blocked by State Regulatory Exclusion or Campaign Allow-List',
+  SEL_OVER_CAP: 'Exceeded job or campaign mail quantity cap',
+  SEL_HOLDOUT: 'Assigned to campaign control holdout group',
+}
+
+function describeReason(code: string): string {
+  return REASON_EXPLANATIONS[code] || code.replace(/_/g, ' ').toLowerCase()
+}
+
 const STAGE_LABELS: Record<string, string> = {
   intake: '1. Intake & Mapping',
   validation: '2. Data Validation',
@@ -279,8 +304,12 @@ export function RunDetailPage() {
                   </div>
                 )}
                 {reasons.length > 0 && (
-                  <div style={{ fontSize: 11, color: 'var(--color-danger)', borderTop: '1px solid var(--color-border)', paddingTop: 6 }}>
-                    {reasons.map(([k, v]) => `${k}: ${v}`).join(' · ')}
+                  <div style={{ fontSize: 11, color: 'var(--color-danger)', borderTop: '1px solid var(--color-border)', paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    {reasons.map(([k, v]) => (
+                      <div key={k}>
+                        <strong>{k} ({v}):</strong> {describeReason(k)}
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
@@ -361,7 +390,12 @@ export function RunDetailPage() {
                       <td><StatusBadge status={rec.final_status} /></td>
                       <td style={{ fontSize: 12 }}>
                         {rec.reason_code ? (
-                          <span style={{ color: 'var(--color-danger)', fontWeight: 600 }}>{rec.reason_code}</span>
+                          <div>
+                            <div style={{ color: 'var(--color-danger)', fontWeight: 600 }}>{rec.reason_code}</div>
+                            <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
+                              {describeReason(rec.reason_code)}
+                            </div>
+                          </div>
                         ) : (
                           <span style={{ color: 'var(--color-success)' }}>Passed all stages</span>
                         )}
