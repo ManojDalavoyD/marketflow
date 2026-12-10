@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     app_env: str = "dev"
     app_name: str = "MarketFlow"
     debug: bool = False
+    cors_allowed_origins: str = "*"
+    allow_demo_seed: bool = False
 
     jwt_secret_key: str = "dev-secret-change-me"
     jwt_algorithm: str = "HS256"

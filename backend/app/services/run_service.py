@@ -358,6 +358,42 @@ def _persist_outputs_and_lineage(
     db.add_all(lineage_rows)
 
 
+_CHECKPOINT_ORDER = {
+    "intake": 1,
+    "validation": 2,
+    "postal_cass": 3,
+    "postal_ncoa": 4,
+    "deduplication": 5,
+    "suppression": 6,
+}
+
+
+def _checkpoint_key(run: Run, step_name: str) -> str:
+    return f"checkpoints/{run.partner_id}/{run.id}/{step_name}.parquet"
+
+
+def _save_parquet_checkpoint(
+    store: StorageBackend, bucket: str, run: Run, step_name: str, df: pl.DataFrame
+) -> None:
+    buf = io.BytesIO()
+    df.write_parquet(buf)
+    store.put_bytes(bucket, _checkpoint_key(run, step_name), buf.getvalue(), "application/octet-stream")
+
+
+def _load_latest_checkpoint(
+    store: StorageBackend, bucket: str, run: Run, max_step_order: int
+) -> tuple[str | None, pl.DataFrame | None]:
+    for step_name in reversed(list(_CHECKPOINT_ORDER.keys())):
+        if _CHECKPOINT_ORDER[step_name] > max_step_order:
+            continue
+        try:
+            raw = store.get_bytes(bucket, _checkpoint_key(run, step_name))
+            return step_name, pl.read_parquet(io.BytesIO(raw))
+        except Exception:
+            continue
+    return None, None
+
+
 def execute_pipeline_for_run(
     db: Session,
     *,
@@ -365,8 +401,9 @@ def execute_pipeline_for_run(
     actor: User | None,
     storage: StorageBackend | None = None,
     override_stop: bool = False,
+    resume_from_checkpoint: bool = False,
 ) -> Run:
-    """Execute the Polars pipeline for a Run, supporting pause & resume on tolerance breach."""
+    """Execute the Polars pipeline for a Run, supporting pause/resume and Parquet checkpoint retry."""
     store = storage or get_storage_backend()
     settings = get_settings()
 
@@ -397,158 +434,191 @@ def execute_pipeline_for_run(
     run.rule_set_id = rule_set.id if rule_set else None
     run.status = RunStatusEnum.RUNNING
 
-    # Clear prior step metrics if resuming
-    if override_stop:
+    # Clear prior step metrics if resuming from override; if resuming from checkpoint, keep completed steps
+    resumed_step: str | None = None
+    resumed_order = 0
+    df: pl.DataFrame | None = None
+    if resume_from_checkpoint:
+        existing_max_order = max(
+            (
+                m.step_order
+                for m in db.query(RunStepMetric).filter(RunStepMetric.run_id == run.id).all()
+            ),
+            default=0,
+        )
+        resumed_step, df = _load_latest_checkpoint(
+            store, settings.s3_bucket_outputs, run, existing_max_order
+        )
+        if resumed_step is not None and df is not None:
+            resumed_order = _CHECKPOINT_ORDER[resumed_step]
+            db.query(RunStepMetric).filter(
+                RunStepMetric.run_id == run.id,
+                RunStepMetric.step_order > resumed_order,
+            ).delete()
+            db.flush()
+    elif override_stop:
         db.query(RunStepMetric).filter(RunStepMetric.run_id == run.id).delete()
         db.flush()
 
-    raw_bytes = store.get_bytes(settings.s3_bucket_raw, run.raw_storage_key)
+    if resumed_order < 1 or df is None:
+        raw_bytes = store.get_bytes(settings.s3_bucket_raw, run.raw_storage_key)
 
-    # Step 1: Intake & Map
-    try:
-        df = step_intake_and_map(
-            raw_bytes,
-            run.file_format,
-            layout.column_map,
-            layout.mandatory_source_columns,
-        )
-    except IntakeError as exc:
-        run.status = RunStatusEnum.REJECTED_AT_INTAKE
-        run.current_step = "intake"
-        run.intake_rejection_reason = f"{exc.reason_code}: {exc.detail}"
-        run.completed_at = datetime.now(timezone.utc)
-        log_audit_event(
+        # Step 1: Intake & Map
+        try:
+            df = step_intake_and_map(
+                raw_bytes,
+                run.file_format,
+                layout.column_map,
+                layout.mandatory_source_columns,
+            )
+        except IntakeError as exc:
+            run.status = RunStatusEnum.REJECTED_AT_INTAKE
+            run.current_step = "intake"
+            run.intake_rejection_reason = f"{exc.reason_code}: {exc.detail}"
+            run.completed_at = datetime.now(timezone.utc)
+            log_audit_event(
+                db,
+                actor=actor,
+                action="RUN_REJECTED_AT_INTAKE",
+                entity_type="run",
+                entity_id=run.id,
+                partner_id=run.partner_id,
+                new_value={"reason": run.intake_rejection_reason},
+            )
+            db.commit()
+            db.refresh(run)
+            return run
+
+        run.total_in = df.height
+        _record_step_metric(
             db,
-            actor=actor,
-            action="RUN_REJECTED_AT_INTAKE",
-            entity_type="run",
-            entity_id=run.id,
-            partner_id=run.partner_id,
-            new_value={"reason": run.intake_rejection_reason},
+            run=run,
+            step_name="intake",
+            step_order=1,
+            in_count=df.height,
+            passed_count=df.height,
+            changed_count=0,
+            rejected_count=0,
+            reason_counts={},
+            tolerances=tolerances,
         )
-        db.commit()
-        db.refresh(run)
-        return run
-
-    run.total_in = df.height
-    _record_step_metric(
-        db,
-        run=run,
-        step_name="intake",
-        step_order=1,
-        in_count=df.height,
-        passed_count=df.height,
-        changed_count=0,
-        rejected_count=0,
-        reason_counts={},
-        tolerances=tolerances,
-    )
+        _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "intake", df)
 
     # Step 2: Validation
-    in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-    df, val_reasons = step_validate(df, cfg.get("validation", {}))
-    rej_cnt = sum(val_reasons.values())
-    if _record_step_metric(
-        db,
-        run=run,
-        step_name="validation",
-        step_order=2,
-        in_count=in_cnt,
-        passed_count=in_cnt - rej_cnt,
-        changed_count=0,
-        rejected_count=rej_cnt,
-        reason_counts=val_reasons,
-        tolerances=tolerances,
-        override_stop=override_stop,
-    ):
-        return _pause_for_review(db, run, "validation", actor)
+    if resumed_order < 2:
+        in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+        df, val_reasons = step_validate(df, cfg.get("validation", {}))
+        rej_cnt = sum(val_reasons.values())
+        if _record_step_metric(
+            db,
+            run=run,
+            step_name="validation",
+            step_order=2,
+            in_count=in_cnt,
+            passed_count=in_cnt - rej_cnt,
+            changed_count=0,
+            rejected_count=rej_cnt,
+            reason_counts=val_reasons,
+            tolerances=tolerances,
+            override_stop=override_stop,
+        ):
+            return _pause_for_review(db, run, "validation", actor)
+        _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "validation", df)
 
     # Step 3: Standardisation & Simulated CASS
-    in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-    addr_ref_df = _load_active_address_ref_df(db)
-    df, cass_reasons, std_changed = step_standardise_and_cass(df, addr_ref_df, cfg.get("postal", {}))
-    rej_cnt = sum(cass_reasons.values())
-    if _record_step_metric(
-        db,
-        run=run,
-        step_name="postal_cass",
-        step_order=3,
-        in_count=in_cnt,
-        passed_count=in_cnt - rej_cnt,
-        changed_count=std_changed,
-        rejected_count=rej_cnt,
-        reason_counts=cass_reasons,
-        tolerances=tolerances,
-        override_stop=override_stop,
-    ):
-        return _pause_for_review(db, run, "postal_cass", actor)
+    if resumed_order < 3:
+        in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+        addr_ref_df = _load_active_address_ref_df(db)
+        df, cass_reasons, std_changed = step_standardise_and_cass(df, addr_ref_df, cfg.get("postal", {}))
+        rej_cnt = sum(cass_reasons.values())
+        if _record_step_metric(
+            db,
+            run=run,
+            step_name="postal_cass",
+            step_order=3,
+            in_count=in_cnt,
+            passed_count=in_cnt - rej_cnt,
+            changed_count=std_changed,
+            rejected_count=rej_cnt,
+            reason_counts=cass_reasons,
+            tolerances=tolerances,
+            override_stop=override_stop,
+        ):
+            return _pause_for_review(db, run, "postal_cass", actor)
+        _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "postal_cass", df)
 
     # Step 4: Simulated NCOA (Movers)
-    in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-    movers_ref_df = _load_active_movers_ref_df(db)
-    df, ncoa_reasons, moved_cnt = step_ncoa(df, movers_ref_df, cfg.get("postal", {}))
-    if _record_step_metric(
-        db,
-        run=run,
-        step_name="postal_ncoa",
-        step_order=4,
-        in_count=in_cnt,
-        passed_count=in_cnt,
-        changed_count=moved_cnt,
-        rejected_count=0,
-        reason_counts=ncoa_reasons,
-        tolerances=tolerances,
-        override_stop=override_stop,
-    ):
-        return _pause_for_review(db, run, "postal_ncoa", actor)
+    if resumed_order < 4:
+        in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+        movers_ref_df = _load_active_movers_ref_df(db)
+        df, ncoa_reasons, moved_cnt = step_ncoa(df, movers_ref_df, cfg.get("postal", {}))
+        if _record_step_metric(
+            db,
+            run=run,
+            step_name="postal_ncoa",
+            step_order=4,
+            in_count=in_cnt,
+            passed_count=in_cnt,
+            changed_count=moved_cnt,
+            rejected_count=0,
+            reason_counts=ncoa_reasons,
+            tolerances=tolerances,
+            override_stop=override_stop,
+        ):
+            return _pause_for_review(db, run, "postal_ncoa", actor)
+        _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "postal_ncoa", df)
 
     # Step 5: Deduplication
-    in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-    dedupe_level = cfg.get("deduplication", {}).get("level", "household")
-    df, dedupe_reasons = step_deduplicate(df, level=dedupe_level)
-    rej_cnt = sum(dedupe_reasons.values())
-    if _record_step_metric(
-        db,
-        run=run,
-        step_name="deduplication",
-        step_order=5,
-        in_count=in_cnt,
-        passed_count=in_cnt - rej_cnt,
-        changed_count=0,
-        rejected_count=rej_cnt,
-        reason_counts=dedupe_reasons,
-        tolerances=tolerances,
-        override_stop=override_stop,
-    ):
-        return _pause_for_review(db, run, "deduplication", actor)
+    if resumed_order < 5:
+        in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+        dedupe_level = cfg.get("deduplication", {}).get("level", "household")
+        df, dedupe_reasons = step_deduplicate(df, level=dedupe_level)
+        rej_cnt = sum(dedupe_reasons.values())
+        if _record_step_metric(
+            db,
+            run=run,
+            step_name="deduplication",
+            step_order=5,
+            in_count=in_cnt,
+            passed_count=in_cnt - rej_cnt,
+            changed_count=0,
+            rejected_count=rej_cnt,
+            reason_counts=dedupe_reasons,
+            tolerances=tolerances,
+            override_stop=override_stop,
+        ):
+            return _pause_for_review(db, run, "deduplication", actor)
+        _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "deduplication", df)
 
     # Step 6: Suppression & State/Product Exclusions
-    in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-    supp_map = _load_active_suppression_map(
-        db,
-        product_code=run.product_code,
-        suppress_existing_customers=run.suppress_existing_customers,
-        suppress_prior_responders=run.suppress_prior_responders,
-        job_suppression_list_id=run.job_suppression_list_id,
-        job_suppression_list_ids=run.job_suppression_list_ids,
-    )
-    excl_states = _load_excluded_states(db, run.product_code)
-    df, supp_reasons = step_suppress(df, supp_map, excl_states)
-    rej_cnt = sum(supp_reasons.values())
-    if _record_step_metric(
-        db,
-        run=run,
-        step_name="suppression",
-        step_order=6,
-        in_count=in_cnt,
-        passed_count=in_cnt - rej_cnt,
-        changed_count=0,
-        rejected_count=rej_cnt,
-        reason_counts=supp_reasons,
-        tolerances=tolerances,
-        override_stop=override_stop,
-    ):
-        return _pause_for_review(db, run, "suppression", actor)
+    if resumed_order < 6:
+        in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+        supp_map = _load_active_suppression_map(
+            db,
+            product_code=run.product_code,
+            suppress_existing_customers=run.suppress_existing_customers,
+            suppress_prior_responders=run.suppress_prior_responders,
+            job_suppression_list_id=run.job_suppression_list_id,
+            job_suppression_list_ids=run.job_suppression_list_ids,
+        )
+        excl_states = _load_excluded_states(db, run.product_code)
+        df, supp_reasons = step_suppress(df, supp_map, excl_states)
+        rej_cnt = sum(supp_reasons.values())
+        if _record_step_metric(
+            db,
+            run=run,
+            step_name="suppression",
+            step_order=6,
+            in_count=in_cnt,
+            passed_count=in_cnt - rej_cnt,
+            changed_count=0,
+            rejected_count=rej_cnt,
+            reason_counts=supp_reasons,
+            tolerances=tolerances,
+            override_stop=override_stop,
+        ):
+            return _pause_for_review(db, run, "suppression", actor)
+        _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "suppression", df)
 
     # Step 7: Selection & Scoring
     in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
@@ -889,3 +959,36 @@ def export_run_csv_for_user(
     if not masked_rows:
         return raw_csv
     return pl.DataFrame(masked_rows).write_csv().encode("utf-8")
+
+
+def retry_failed_run(
+    db: Session,
+    *,
+    run: Run,
+    actor: User,
+    storage: StorageBackend | None = None,
+) -> Run:
+    """Retry a FAILED run from its latest saved stage Parquet checkpoint."""
+    if run.status != RunStatusEnum.FAILED:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Only FAILED runs can be retried (current status: {run.status.value})",
+        )
+    run.intake_rejection_reason = None
+    log_audit_event(
+        db,
+        actor=actor,
+        action="RUN_RETRIED_FROM_CHECKPOINT",
+        entity_type="run",
+        entity_id=run.id,
+        partner_id=run.partner_id,
+        new_value={"previous_step": run.current_step},
+    )
+    db.commit()
+    return execute_pipeline_for_run(
+        db,
+        run=run,
+        actor=actor,
+        storage=storage,
+        resume_from_checkpoint=True,
+    )
