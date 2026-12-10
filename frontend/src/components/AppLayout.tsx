@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { canAccessRoute } from '../config/rbac'
 import { useAuth } from '../context/AuthContext'
+import { BrandLogo } from './BrandLogo'
 
 const NAV_ITEMS = [
   { to: '/', label: 'Jobs Overview', icon: LayoutDashboard },
@@ -61,9 +62,12 @@ export function AppLayout({ children }: { children: ReactNode }) {
           }}
         >
           {!collapsed && (
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 16, letterSpacing: '-0.01em' }}>MarketFlow</div>
-              <div style={{ fontSize: 11, color: '#94a3b8' }}>LBG Direct Mail Platform</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <BrandLogo size={32} variant="dark" />
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 16, letterSpacing: '-0.01em' }}>MarketFlow</div>
+                <div style={{ fontSize: 11, color: '#94a3b8' }}>LBG Direct Mail Platform</div>
+              </div>
             </div>
           )}
           <button
