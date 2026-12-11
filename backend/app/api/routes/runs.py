@@ -22,6 +22,7 @@ from app.schemas.run import RunResponse, RunReviewAction
 from app.services.certificate_service import generate_run_certificate_pdf
 from app.services.rules_service import DEFAULT_RULE_CONFIG
 from app.services.run_service import (
+    build_mid_layer_report_csv,
     create_run_from_bytes,
     execute_pipeline_for_run,
     export_run_csv_for_user,
@@ -328,6 +329,32 @@ def download_run_certificate(
         content=pdf_bytes,
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="marketflow_certificate_job_{run.id}.pdf"'},
+    )
+
+
+@router.get("/{run_id}/download/mid-layer-report")
+def download_mid_layer_report(
+    run_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST, RoleEnum.READ_ONLY)
+    ),
+) -> Response:
+    """Download mid-layer interception & CASS conversion CSV report (works even when paused at NEEDS_REVIEW)."""
+    run = (
+        db.query(Run)
+        .options(joinedload(Run.step_metrics))
+        .filter(Run.id == run_id)
+        .first()
+    )
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    check_partner_access(current_user, run.partner_id)
+    csv_bytes = build_mid_layer_report_csv(db, run=run, user=current_user)
+    return Response(
+        content=csv_bytes,
+        media_type="text/csv",
+        headers={"Content-Disposition": f'attachment; filename="job_{run.id}_mid_layer_report.csv"'},
     )
 
 
