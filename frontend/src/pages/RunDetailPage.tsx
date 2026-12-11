@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom'
 import { Download } from 'lucide-react'
 import { apiRequest, downloadFile } from '../api/client'
 import { Button, Card, EmptyState, Modal, StatCard, StatusBadge, useToast } from '../components/ui'
+import { explainReasonCode } from '../config/reasonCodes'
 import { useAuth } from '../context/AuthContext'
 
 interface StepMetric {
@@ -53,7 +54,21 @@ interface JobRecord {
   propensity_score: number | null
   decile: number | null
   key_code: string | null
-  step_trail: Array<{ step: string; status: string; detail?: string }>
+  step_trail: Array<{
+    step: string
+    status: string
+    detail?: string
+    raw_address?: string | null
+    raw_city?: string | null
+    raw_state?: string | null
+    raw_zip?: string | null
+    std_address?: string | null
+    cass_changed?: boolean
+    old_address?: string | null
+    new_address?: string | null
+    zip5?: string | null
+    zip4?: string | null
+  }>
 }
 
 interface AiPrediction {
@@ -64,29 +79,8 @@ interface AiPrediction {
   ai_rationale: string
 }
 
-const REASON_EXPLANATIONS: Record<string, string> = {
-  VAL_MISSING_FIELD: 'Missing required name/address/DOB field',
-  VAL_INVALID_STATE: 'Invalid 2-letter US state code',
-  VAL_INVALID_ZIP: 'Invalid 5-digit US ZIP code',
-  VAL_INVALID_DOB: 'Unparseable or invalid date of birth',
-  VAL_AGE_OUT_OF_RANGE: 'Age outside eligible range (18–85)',
-  VAL_JUNK_VALUE: 'Placeholder or junk test token detected',
-  CASS_NOT_DELIVERABLE: 'Address not matched in USPS CASS reference',
-  CASS_INVALID_UNIT: 'Missing or invalid apartment/suite unit',
-  DUP_HOUSEHOLD: 'Merged into 1 mailpiece per household roof',
-  DUP_INDIVIDUAL: 'Duplicate individual record in file',
-  DUP_CAMPAIGN_POOL: 'Already mailed in an earlier wave of this campaign',
-  SUPP_DO_NOT_MAIL: 'Matched Acxiom Do-Not-Mail opt-out list',
-  SUPP_DECEASED: 'Matched Acxiom Deceased Master File',
-  SUPP_EXISTING_CUSTOMER: 'Active policyholder in LBG CRM for this product',
-  SUPP_PRIOR_RESPONDER: 'Recent responder within cooling-off window',
-  SUPP_STATE_EXCLUDED: 'Blocked by State Regulatory Exclusion or Campaign Allow-List',
-  SEL_OVER_CAP: 'Exceeded job or campaign mail quantity cap',
-  SEL_HOLDOUT: 'Assigned to campaign control holdout group',
-}
-
 function describeReason(code: string): string {
-  return REASON_EXPLANATIONS[code] || code.replace(/_/g, ' ').toLowerCase()
+  return explainReasonCode(code) || code.replace(/_/g, ' ').toLowerCase()
 }
 
 const STAGE_LABELS: Record<string, string> = {
@@ -199,6 +193,16 @@ export function RunDetailPage() {
                 Reject File &amp; Email Partner
               </Button>
             </>
+          )}
+          {run.step_metrics.length > 0 && (
+            <Button
+              variant="secondary"
+              onClick={() =>
+                downloadFile(`/api/v1/runs/${run.id}/download/mid-layer-report`, `job_${run.id}_mid_layer_report.csv`)
+              }
+            >
+              <Download size={15} /> Mid-Layer Report
+            </Button>
           )}
           {(run.status === 'COMPLETED' || run.status === 'REJECTED_BY_REVIEW') && (
             <Button
@@ -368,9 +372,26 @@ export function RunDetailPage() {
               <tbody>
                 {visibleRecords.map((rec) => {
                   const ai = aiMap[rec.source_row_id]
+                  const intakeStep = (rec.step_trail || []).find((s) => s.step === 'intake')
+                  const cassStep = (rec.step_trail || []).find((s) => s.step === 'postal_cass')
+                  const ncoaStep = (rec.step_trail || []).find((s) => s.step === 'postal_ncoa')
+                  const rawAddr = intakeStep?.raw_address || ''
+                  const rawCsz = [intakeStep?.raw_city, intakeStep?.raw_state, intakeStep?.raw_zip]
+                    .filter(Boolean)
+                    .join(', ')
+                  const cassChanged =
+                    Boolean(cassStep?.cass_changed) ||
+                    (Boolean(rawAddr) &&
+                      Boolean(rec.address_line_1) &&
+                      rawAddr.trim().toUpperCase() !== (rec.address_line_1 || '').trim().toUpperCase())
                   return (
                     <tr key={rec.id}>
-                      <td>#{rec.source_row_id}</td>
+                      <td>
+                        <div style={{ fontWeight: 700 }}>Row #{rec.source_row_id}</div>
+                        <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
+                          CSV Line {rec.source_row_id + 1}
+                        </div>
+                      </td>
                       <td>
                         <div style={{ fontWeight: 600 }}>
                           {[rec.first_name, rec.last_name].filter(Boolean).join(' ') || '—'}
@@ -380,11 +401,52 @@ export function RunDetailPage() {
                         </div>
                       </td>
                       <td style={{ fontSize: 12 }}>
-                        <div>{rec.address_line_1 || '—'}</div>
+                        {rawAddr && (cassChanged || rec.dpv_status === 'confirmed' || rec.ncoa_updated) && (
+                          <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginBottom: 2 }}>
+                            Raw: {rawAddr}
+                            {rawCsz ? ` (${rawCsz})` : ''}
+                          </div>
+                        )}
+                        <div style={{ fontWeight: 500 }}>{rec.address_line_1 || '—'}</div>
                         <div style={{ color: 'var(--color-text-secondary)' }}>
                           {[rec.city, rec.state, rec.zip5 ? `${rec.zip5}${rec.zip4 ? `-${rec.zip4}` : ''}` : '']
                             .filter(Boolean)
                             .join(', ')}
+                        </div>
+                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
+                          {rec.dpv_status === 'confirmed' && (
+                            <span
+                              style={{
+                                fontSize: 10,
+                                fontWeight: 600,
+                                padding: '1px 6px',
+                                borderRadius: 999,
+                                backgroundColor: '#DCFCE7',
+                                color: '#166534',
+                              }}
+                            >
+                              {cassChanged ? 'CASS Standardized' : 'CASS Confirmed'}
+                            </span>
+                          )}
+                          {rec.ncoa_updated && (
+                            <span
+                              title={
+                                ncoaStep?.old_address
+                                  ? `Moved from ${ncoaStep.old_address} to ${ncoaStep.new_address || rec.address_line_1}`
+                                  : undefined
+                              }
+                              style={{
+                                fontSize: 10,
+                                fontWeight: 600,
+                                padding: '1px 6px',
+                                borderRadius: 999,
+                                backgroundColor: '#DBEAFE',
+                                color: '#1E40AF',
+                              }}
+                            >
+                              NCOA Moved
+                            </span>
+                          )}
                         </div>
                       </td>
                       <td><StatusBadge status={rec.final_status} /></td>

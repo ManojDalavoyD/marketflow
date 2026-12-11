@@ -1,3 +1,4 @@
+import csv
 import io
 from datetime import date, datetime, timezone
 from typing import Any
@@ -8,7 +9,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import get_settings
-from app.core.pii import encrypt_pii, format_pii_record
+from app.core.pii import decrypt_pii, encrypt_pii, format_pii_record
 from app.db.session import open_acxiom_session
 from app.models.approval import ApprovalTypeEnum
 from app.models.campaign import Campaign, CampaignMailedPool
@@ -255,6 +256,81 @@ def _record_step_metric(
     return tol_status_str == "STOP"
 
 
+def _persist_lineage_rows(db: Session, run: Run, df: pl.DataFrame) -> None:
+    """Persist or refresh record-level lineage (supports both completed and mid-pipeline paused runs)."""
+    db.query(RecordLineage).filter(RecordLineage.run_id == run.id).delete()
+    sample_df = df.head(5000)
+    lineage_rows: list[RecordLineage] = []
+    for r in sample_df.iter_rows(named=True):
+        reason_code = r.get("_reason_code")
+        final_status = str(r.get("final_status") or r.get("_status") or "ACTIVE")
+        trail = [
+            {
+                "step": "intake",
+                "status": "PASSED",
+                "detail": f"row {r['source_row_id']} mapped",
+                "raw_address": r.get("address_line_1"),
+                "raw_city": r.get("city"),
+                "raw_state": r.get("state"),
+                "raw_zip": r.get("zip"),
+            },
+            {
+                "step": "validation",
+                "status": "REJECTED" if (reason_code or "").startswith("VAL_") else "PASSED",
+                "reason": reason_code if (reason_code or "").startswith("VAL_") else None,
+            },
+            {
+                "step": "postal_cass",
+                "status": r.get("dpv_status") or "pending",
+                "zip5": r.get("zip5"),
+                "zip4": r.get("zip4"),
+                "std_address": r.get("std_address_line_1"),
+                "std_city": r.get("std_city"),
+                "std_state": r.get("std_state"),
+                "cass_changed": bool(r.get("_std_changed")),
+            },
+            {
+                "step": "postal_ncoa",
+                "status": "MOVED" if r.get("ncoa_updated") else "UNCHANGED",
+                "old_address": r.get("old_address_line_1"),
+                "new_address": r.get("std_address_line_1"),
+            },
+            {
+                "step": "final",
+                "status": final_status,
+                "reason": reason_code,
+                "reason_explanation": explain_reason_code(reason_code),
+                "key_code": r.get("key_code"),
+            },
+        ]
+        lineage_rows.append(
+            RecordLineage(
+                run_id=run.id,
+                partner_id=run.partner_id,
+                source_row_id=int(r["source_row_id"]),
+                external_customer_id=r.get("external_customer_id"),
+                encrypted_first_name=encrypt_pii(r.get("std_first_name") or r.get("first_name")),
+                encrypted_last_name=encrypt_pii(r.get("std_last_name") or r.get("last_name")),
+                encrypted_address_1=encrypt_pii(r.get("std_address_line_1") or r.get("address_line_1")),
+                encrypted_dob=encrypt_pii(r.get("dob")),
+                city=r.get("std_city") or r.get("city"),
+                state=r.get("std_state") or r.get("state"),
+                zip5=r.get("zip5"),
+                zip4=r.get("zip4"),
+                dpv_status=r.get("dpv_status"),
+                ncoa_updated=bool(r.get("ncoa_updated")),
+                final_status=final_status,
+                reason_code=reason_code,
+                propensity_score=r.get("propensity_score"),
+                decile=r.get("decile"),
+                key_code=r.get("key_code"),
+                step_trail=trail,
+            )
+        )
+    if lineage_rows:
+        db.add_all(lineage_rows)
+
+
 def _persist_outputs_and_lineage(
     db: Session,
     *,
@@ -283,16 +359,20 @@ def _persist_outputs_and_lineage(
     )
     rejects_df = (
         df.filter(pl.col("final_status") != "MAILABLE")
+        .with_columns((pl.col("source_row_id") + 1).alias("csv_line"))
         .select(
             [
                 "source_row_id",
+                "csv_line",
                 "external_customer_id",
                 "first_name",
                 "last_name",
                 "address_line_1",
+                "std_address_line_1",
                 "city",
                 "state",
                 "zip",
+                "dpv_status",
                 "final_status",
                 "_reason_code",
             ]
@@ -322,59 +402,7 @@ def _persist_outputs_and_lineage(
     run.completed_at = datetime.now(timezone.utc)
 
     # Persist record-level lineage (cap DB rows at 5,000 for 1M+ scalability)
-    sample_df = df.head(5000)
-    lineage_rows: list[RecordLineage] = []
-    for r in sample_df.iter_rows(named=True):
-        trail = [
-            {"step": "intake", "status": "PASSED", "detail": f"row {r['source_row_id']} mapped"},
-            {
-                "step": "validation",
-                "status": "REJECTED" if (r.get("_reason_code") or "").startswith("VAL_") else "PASSED",
-                "reason": r.get("_reason_code") if (r.get("_reason_code") or "").startswith("VAL_") else None,
-            },
-            {
-                "step": "postal_cass",
-                "status": r.get("dpv_status"),
-                "zip4": r.get("zip4"),
-            },
-            {
-                "step": "postal_ncoa",
-                "status": "MOVED" if r.get("ncoa_updated") else "UNCHANGED",
-                "old_address": r.get("old_address_line_1"),
-                "new_address": r.get("std_address_line_1"),
-            },
-            {
-                "step": "final",
-                "status": r.get("final_status"),
-                "reason": r.get("_reason_code"),
-                "key_code": r.get("key_code"),
-            },
-        ]
-        lineage_rows.append(
-            RecordLineage(
-                run_id=run.id,
-                partner_id=run.partner_id,
-                source_row_id=int(r["source_row_id"]),
-                external_customer_id=r.get("external_customer_id"),
-                encrypted_first_name=encrypt_pii(r.get("std_first_name") or r.get("first_name")),
-                encrypted_last_name=encrypt_pii(r.get("std_last_name") or r.get("last_name")),
-                encrypted_address_1=encrypt_pii(r.get("std_address_line_1") or r.get("address_line_1")),
-                encrypted_dob=encrypt_pii(r.get("dob")),
-                city=r.get("std_city") or r.get("city"),
-                state=r.get("std_state") or r.get("state"),
-                zip5=r.get("zip5"),
-                zip4=r.get("zip4"),
-                dpv_status=r.get("dpv_status"),
-                ncoa_updated=bool(r.get("ncoa_updated")),
-                final_status=str(r["final_status"]),
-                reason_code=r.get("_reason_code"),
-                propensity_score=r.get("propensity_score"),
-                decile=r.get("decile"),
-                key_code=r.get("key_code"),
-                step_trail=trail,
-            )
-        )
-    db.add_all(lineage_rows)
+    _persist_lineage_rows(db, run, df)
 
     if run.campaign_id is not None:
         db.query(CampaignMailedPool).filter(CampaignMailedPool.run_id == run.id).delete()
@@ -582,7 +610,7 @@ def execute_pipeline_for_run(
             tolerances=tolerances,
             override_stop=override_stop,
         ):
-            return _pause_for_review(db, run, "validation", actor)
+            return _pause_for_review(db, run, "validation", actor, df=df)
         _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "validation", df)
 
     # Step 3: Standardisation & Simulated CASS
@@ -604,7 +632,7 @@ def execute_pipeline_for_run(
             tolerances=tolerances,
             override_stop=override_stop,
         ):
-            return _pause_for_review(db, run, "postal_cass", actor)
+            return _pause_for_review(db, run, "postal_cass", actor, df=df)
         _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "postal_cass", df)
 
     # Step 4: Simulated NCOA (Movers)
@@ -625,7 +653,7 @@ def execute_pipeline_for_run(
             tolerances=tolerances,
             override_stop=override_stop,
         ):
-            return _pause_for_review(db, run, "postal_ncoa", actor)
+            return _pause_for_review(db, run, "postal_ncoa", actor, df=df)
         _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "postal_ncoa", df)
 
     # Step 5: Deduplication
@@ -655,7 +683,7 @@ def execute_pipeline_for_run(
             tolerances=tolerances,
             override_stop=override_stop,
         ):
-            return _pause_for_review(db, run, "deduplication", actor)
+            return _pause_for_review(db, run, "deduplication", actor, df=df)
         _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "deduplication", df)
 
     # Step 6: Suppression & State/Product Exclusions
@@ -707,7 +735,7 @@ def execute_pipeline_for_run(
             tolerances=tolerances,
             override_stop=override_stop,
         ):
-            return _pause_for_review(db, run, "suppression", actor)
+            return _pause_for_review(db, run, "suppression", actor, df=df)
         _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "suppression", df)
 
     # Step 7: Selection & Scoring
@@ -862,9 +890,18 @@ def _upsert_dbm_report_and_notify(
     return report
 
 
-def _pause_for_review(db: Session, run: Run, step_name: str, actor: User | None) -> Run:
+def _pause_for_review(
+    db: Session,
+    run: Run,
+    step_name: str,
+    actor: User | None,
+    df: pl.DataFrame | None = None,
+) -> Run:
     run.status = RunStatusEnum.NEEDS_REVIEW
     run.current_step = step_name
+    if df is not None:
+        _persist_lineage_rows(db, run, df)
+        run.total_rejected = int(df.filter(pl.col("_status") != "ACTIVE").height)
     log_audit_event(
         db,
         actor=actor,
@@ -1104,3 +1141,106 @@ def retry_failed_run(
         storage=storage,
         resume_from_checkpoint=True,
     )
+
+
+def build_mid_layer_report_csv(db: Session, *, run: Run, user: User) -> bytes:
+    """Build a concise mid-layer interception & CASS conversion CSV report (works for COMPLETED and NEEDS_REVIEW)."""
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+
+    writer.writerow(["SECTION 1: STAGE-BY-STAGE MIDDLE-LAYER SUMMARY"])
+    writer.writerow([
+        "Stage Order",
+        "Stage Name",
+        "Records In",
+        "Passed",
+        "Standardized / Updated",
+        "Dropped",
+        "Drop %",
+        "Tolerance Status",
+        "Reason Breakdown",
+    ])
+    for m in sorted(run.step_metrics, key=lambda x: x.step_order):
+        drop_pct = f"{(m.rejected_count / m.in_count * 100):.2f}%" if m.in_count else "0.00%"
+        reasons = "; ".join(
+            f"{code} ({cnt}): {explain_reason_code(code) or ''}"
+            for code, cnt in (m.reason_counts or {}).items()
+        )
+        writer.writerow([
+            m.step_order,
+            m.step_name,
+            m.in_count,
+            m.passed_count,
+            m.changed_count,
+            m.rejected_count,
+            drop_pct,
+            m.tolerance_status.value,
+            reasons or "No drops",
+        ])
+
+    writer.writerow([])
+    writer.writerow(["SECTION 2: ROW-BY-ROW INTERCEPTIONS & CASS/NCOA ADDRESS CONVERSIONS"])
+    writer.writerow([
+        "Row #",
+        "CSV Line",
+        "Customer ID",
+        "Name",
+        "Raw Input Address",
+        "CASS / NCOA Standardized Address",
+        "CASS Standardized?",
+        "DPV Status",
+        "NCOA Moved?",
+        "Outcome",
+        "Reason Code",
+        "Plain-English Explanation",
+    ])
+
+    rows = (
+        db.query(RecordLineage)
+        .filter(RecordLineage.run_id == run.id)
+        .order_by(RecordLineage.source_row_id)
+        .all()
+    )
+    for row in rows:
+        raw_pii = {
+            "first_name": decrypt_pii(row.encrypted_first_name),
+            "last_name": decrypt_pii(row.encrypted_last_name),
+            "address_line_1": decrypt_pii(row.encrypted_address_1),
+            "dob": decrypt_pii(row.encrypted_dob),
+        }
+        masked = format_pii_record(raw_pii, user.role)
+        trail = row.step_trail or []
+        intake_step = next((s for s in trail if s.get("step") == "intake"), {})
+        cass_step = next((s for s in trail if s.get("step") == "postal_cass"), {})
+        raw_addr_parts = [
+            intake_step.get("raw_address") or "",
+            intake_step.get("raw_city") or "",
+            intake_step.get("raw_state") or "",
+            intake_step.get("raw_zip") or "",
+        ]
+        raw_addr = ", ".join(p for p in raw_addr_parts if p) or "—"
+        zip_full = f"{row.zip5}{f'-{row.zip4}' if row.zip4 else ''}" if row.zip5 else ""
+        std_addr = ", ".join(
+            p for p in [masked["address_line_1"] or "", row.city or "", row.state or "", zip_full] if p
+        )
+        cass_changed = bool(cass_step.get("cass_changed")) or (
+            bool(intake_step.get("raw_address"))
+            and bool(masked["address_line_1"])
+            and str(intake_step.get("raw_address")).strip().upper() != str(masked["address_line_1"]).strip().upper()
+        )
+        writer.writerow([
+            row.source_row_id,
+            row.source_row_id + 1,
+            row.external_customer_id or "",
+            " ".join(p for p in [masked["first_name"] or "", masked["last_name"] or ""] if p),
+            raw_addr,
+            std_addr,
+            "YES" if cass_changed or row.dpv_status == "confirmed" else "NO",
+            row.dpv_status or "",
+            "YES" if row.ncoa_updated else "NO",
+            row.final_status,
+            row.reason_code or "",
+            explain_reason_code(row.reason_code) or "Passed",
+        ])
+
+    return buf.getvalue().encode("utf-8")
