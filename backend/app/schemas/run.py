@@ -74,6 +74,7 @@ class RecordLineageResponse(BaseModel):
     ncoa_updated: bool
     final_status: str
     reason_code: str | None
+    reason_explanation: str | None = None
     propensity_score: float | None
     decile: int | None
     key_code: str | None

@@ -48,6 +48,7 @@ from app.pipeline.engine import (
     step_suppress,
     step_validate,
 )
+from app.pipeline.reason_codes import explain_reason_code
 from app.services.ai_propensity_service import predict_record_conversion, summarize_run_ai_propensity
 from app.services.approval_service import create_approval_request
 from app.services.audit_service import log_audit_event
@@ -280,20 +281,29 @@ def _persist_outputs_and_lineage(
             "key_code",
         ]
     )
-    rejects_df = df.filter(pl.col("final_status") != "MAILABLE").select(
-        [
-            "source_row_id",
-            "external_customer_id",
-            "first_name",
-            "last_name",
-            "address_line_1",
-            "city",
-            "state",
-            "zip",
-            "final_status",
-            "_reason_code",
-        ]
-    ).rename({"_reason_code": "reason_code"})
+    rejects_df = (
+        df.filter(pl.col("final_status") != "MAILABLE")
+        .select(
+            [
+                "source_row_id",
+                "external_customer_id",
+                "first_name",
+                "last_name",
+                "address_line_1",
+                "city",
+                "state",
+                "zip",
+                "final_status",
+                "_reason_code",
+            ]
+        )
+        .rename({"_reason_code": "reason_code"})
+        .with_columns(
+            pl.col("reason_code")
+            .map_elements(lambda c: explain_reason_code(c) or "", return_dtype=pl.Utf8)
+            .alias("reason_explanation")
+        )
+    )
 
     mail_key = f"runs/{run.partner_id}/{run.id}/final_mail_file.csv"
     rejects_key = f"runs/{run.partner_id}/{run.id}/rejects_with_reasons.csv"
