@@ -145,6 +145,7 @@ def main() -> None:
                         column_map=STANDARD_LAYOUT_MAP,
                         mandatory_source_columns=["FNAME", "LNAME", "ADDR1", "CITY", "ST", "ZIP"],
                         is_active=True,
+                        created_by_user_id=admin.id,
                     )
                 )
             try:
