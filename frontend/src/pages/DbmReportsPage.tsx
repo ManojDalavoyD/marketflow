@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { apiRequest } from '../api/client'
 import { Button, Card, EmptyState, StatCard, StatusBadge, useToast } from '../components/ui'
 import { canVerifyDbmReport } from '../config/rbac'
+import { explainReasonCode } from '../config/reasonCodes'
 import { useAuth } from '../context/AuthContext'
 
 interface StageBreakdown {
@@ -56,6 +57,7 @@ interface RecordPrediction {
   zip5: string | null
   final_status: string
   reject_reason_code: string | null
+  reject_reason_explanation?: string | null
   propensity_score: number | null
   decile: number | null
   conversion_probability: number
@@ -385,7 +387,12 @@ export function DbmReportsPage() {
                       <td>
                         <StatusBadge status={rec.final_status} />
                         {rec.reject_reason_code && (
-                          <div style={{ fontSize: 11, color: 'var(--color-danger)' }}>{rec.reject_reason_code}</div>
+                          <div style={{ fontSize: 11, color: 'var(--color-danger)', marginTop: 2 }}>
+                            <strong>{rec.reject_reason_code}</strong>
+                            <div style={{ color: 'var(--color-text-secondary)' }}>
+                              {rec.reject_reason_explanation || explainReasonCode(rec.reject_reason_code)}
+                            </div>
+                          </div>
                         )}
                       </td>
                       <td>

@@ -11,6 +11,7 @@ from app.db.session import get_db
 from app.models.dbm import DbmJobReport, DbmVerificationStatusEnum
 from app.models.run import RecordLineage
 from app.models.user import RoleEnum, User
+from app.pipeline.reason_codes import explain_reason_code
 from app.services.ai_propensity_service import (
     compute_age_from_dob,
     evaluate_experimental_us_state_ml,
@@ -54,6 +55,7 @@ class DbmRecordPrediction(BaseModel):
     zip5: str | None
     final_status: str
     reject_reason_code: str | None
+    reject_reason_explanation: str | None = None
     propensity_score: float | None
     decile: int | None
     conversion_probability: float
@@ -137,6 +139,7 @@ def get_dbm_report_detail(
                 zip5=row.zip5,
                 final_status=row.final_status,
                 reject_reason_code=row.reason_code,
+                reject_reason_explanation=explain_reason_code(row.reason_code),
                 propensity_score=row.propensity_score,
                 decile=row.decile,
                 conversion_probability=ai["conversion_probability"],

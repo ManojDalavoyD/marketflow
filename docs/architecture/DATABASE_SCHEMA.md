@@ -94,10 +94,59 @@ erDiagram
   "suppression": {
     "state_product_exclusions": {}
   },
-  "selection": {
-    "max_mail_quantity": null,
-    "control_holdout_pct": 0.0,
-    "scoring_weights": { "dpv_confirmed": 40, "age_prime": 30, "ncoa_stable": 20, "base": 10 }
+    "selection": {
+      "max_mail_quantity": null,
+      "control_holdout_pct": 0.0,
+      "scoring_weights": { "dpv_confirmed": 40, "age_prime": 30, "ncoa_stable": 20, "base": 10 }
+    }
   }
-}
 ```
+
+---
+
+## 5. Assumption Data Tables: CASS, NCOALink & Acxiom Vendor Separation
+
+### A. Simulated USPS CASS / DPV Assumption Table (`address_reference` in Acxiom RDS)
+MarketFlow's postal hygiene step (`step_standardise_and_cass`) validates standardized US addresses against `address_reference` (seeded with **191 US CASS addresses across all 50 states + DC** in `backend/scripts/reset_and_populate_rds.py`).
+
+- **Key Assumptions:**
+  - Street suffixes (`STREET` -> `ST`, `AVENUE` -> `AVE`, `ROAD` -> `RD`, etc.) and US state names (`TEXAS` -> `TX`) are normalized before lookup.
+  - Missing `zip5`, `city`, or `state` on input rows can be enriched from `address_reference` when the remaining address components match unambiguously.
+  - `dpv_status` outcomes: `confirmed` (matched + unit valid), `missing_unit` (`is_multi_unit=true` without `APT`/`STE` or `valid_units` mismatch), or `not_deliverable` (no match -> rejected as `CASS_NOT_DELIVERABLE`).
+
+| `id` | `dataset_id` | `std_address_line_1` | `std_city` | `std_state` | `zip5` | `zip4` | `is_multi_unit` | `valid_units` (JSON) |
+|---:|---:|---|---|---|---|---|:---:|---|
+| 1 | 1 | `123 MAIN ST` | `AUSTIN` | `TX` | `78701` | `1001` | `false` | `[]` |
+| 2 | 1 | `456 OAK AVE` | `DALLAS` | `TX` | `75201` | `2002` | `false` | `[]` |
+| 3 | 1 | `100 CONGRESS AVE` | `AUSTIN` | `TX` | `78701` | `4012` | `true` | `["APT 101", "APT 102", "STE 200"]` |
+
+### B. Simulated USPS NCOALink Assumption Table (`movers_reference` in Acxiom RDS)
+MarketFlow's mover update step (`step_ncoa`) matches `(std_first_name, std_last_name, old_std_address, old_zip5)` against `movers_reference` (**35 seeded movers**).
+
+- **Key Assumptions:**
+  - Lookback window defaults to **`48` months** (`ncoa_move_window_months`, configurable to `18`/`24`/`36`/`48` months per RuleSet).
+  - Matching records are updated in-place to `new_address_line_1`, `new_city`, `new_state`, `new_zip5`, `new_zip4`, flagged `ncoa_updated = true`, and the prior address is preserved in `old_address_line_1` for audit lineage before `step_deduplicate` runs.
+
+| `id` | `dataset_id` | `std_first_name` | `std_last_name` | `old_std_address` | `old_zip5` | `new_address_line_1` | `new_city` | `new_state` | `new_zip5` | `new_zip4` | `move_date` |
+|---:|---:|---|---|---|---|---|---|---|---|---|---|
+| 1 | 2 | `MARIA` | `GARCIA` | `789 PINE RD` | `77002` | `999 CEDAR LN` | `AUSTIN` | `TX` | `78702` | `9999` | `2026-06-01` |
+| 2 | 2 | `JAMES` | `WILSON` | `220 MARKET ST` | `94105` | `415 MISSION ST` | `SAN FRANCISCO` | `CA` | `94105` | `1204` | `2026-03-15` |
+
+### C. Acxiom Vendor RDS (`acxiom_suppression_feed`) vs. LBG Company CRM RDS (`crm_customer_feed`)
+To maintain strict third-party compliance boundaries, MarketFlow separates vendor-owned compliance feeds from LBG's internal customer/responder feeds:
+
+**1. Acxiom Vendor RDS (`ACXIOM_DATABASE_URL` -> `acxiom_suppression_feed`, 600 seeded rows):**
+- Holds **global** compliance suppressions (`DO_NOT_MAIL`, `DECEASED`) — never scoped to a single product.
+
+| `id` | `list_type` | `std_first_name` | `std_last_name` | `std_address_line_1` | `zip5` | `reason_detail` |
+|---:|---|---|---|---|---|---|
+| 1 | `DO_NOT_MAIL` | `ROBERT` | `MILLER` | `742 EVERGREEN TER` | `62704` | `Acxiom DMA Mail Preference Service Opt-Out` |
+| 2 | `DECEASED` | `EVELYN` | `CARTER` | `8800 SUNSET BLVD` | `90069` | `SSA Death Master File Match` |
+
+**2. LBG Company / CRM RDS (`DATABASE_URL` -> `crm_customer_feed`, 600 seeded rows):**
+- Holds **product-scoped** internal bank/insurance relationships (`EXISTING_CUSTOMER`, `PRIOR_RESPONDER`), allowing cross-sell to other products (e.g., suppress `AUTO` holders for `AUTO` campaigns while keeping them eligible for `HOME` or `LIFE`).
+
+| `id` | `list_type` | `product_code` | `std_first_name` | `std_last_name` | `std_address_line_1` | `zip5` | `reason_detail` |
+|---:|---|---|---|---|---|---|---|
+| 1 | `EXISTING_CUSTOMER` | `AUTO` | `ALICE` | `JOHNSON` | `123 MAIN ST` | `78701` | `Active LBG Auto Policyholder` |
+| 2 | `PRIOR_RESPONDER` | `HOME` | `DAVID` | `BROWN` | `321 ELM ST` | `80202` | `Responded to HOME mailer within 90 days` |
