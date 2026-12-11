@@ -89,11 +89,26 @@ interface DbmReportDetail extends DbmReportSummary {
   experimental_ml_summary?: ExperimentalMlSummary
 }
 
+interface StateExclusionItem {
+  id: number
+  product_code: string
+  excluded_state: string
+  reason: string
+  is_active: boolean
+}
+
+const US_STATE_CODES = [
+  'AL','AK','AZ','AR','CA','CO','CT','DE','DC','FL','GA','HI','ID','IL','IN','IA','KS','KY','LA','ME',
+  'MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ','NM','NY','NC','ND','OH','OK','OR','PA','RI',
+  'SC','SD','TN','TX','UT','VT','VA','WA','WV','WI','WY',
+]
+
 export function DbmReportsPage() {
   const { user } = useAuth()
   const { notify } = useToast()
   const [reports, setReports] = useState<DbmReportSummary[]>([])
   const [selected, setSelected] = useState<DbmReportDetail | null>(null)
+  const [exclusions, setExclusions] = useState<StateExclusionItem[]>([])
   const [aiFilter, setAiFilter] = useState<'ALL' | 'LIKELY' | 'UNLIKELY' | 'EXCLUDED'>('ALL')
   const [notes, setNotes] = useState('')
   const [loading, setLoading] = useState(true)
@@ -109,6 +124,9 @@ export function DbmReportsPage() {
         }
       })
       .finally(() => setLoading(false))
+    apiRequest<StateExclusionItem[]>('/api/v1/suppression/exclusions')
+      .then((ex) => setExclusions(ex.filter((item) => item.is_active)))
+      .catch(() => setExclusions([]))
   }
 
   function openDetail(runId: number, scroll = true) {
@@ -459,6 +477,73 @@ export function DbmReportsPage() {
                   </div>
                 </div>
               )}
+
+            {/* 50-State + DC Compliance & ML Propensity Heatmap */}
+            <div style={{ marginBottom: 16 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-text-secondary)' }}>
+                  US State Compliance &amp; ML Propensity Heatmap (50 States + DC)
+                </div>
+                <div style={{ display: 'flex', gap: 12, fontSize: 11, color: 'var(--color-text-secondary)' }}>
+                  <span><strong style={{ color: '#166534' }}>●</strong> High Propensity (&ge;{selected.experimental_ml_summary?.threshold_pct ?? 25}%)</span>
+                  <span><strong style={{ color: '#92400E' }}>●</strong> Low Propensity</span>
+                  <span><strong style={{ color: '#991B1B' }}>●</strong> Regulatory Excluded</span>
+                  <span><strong style={{ color: '#64748B' }}>●</strong> Not in Batch</span>
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(56px, 1fr))', gap: 6 }}>
+                {US_STATE_CODES.map((stCode) => {
+                  const mlItem = selected.experimental_ml_summary?.state_breakdown?.find((x) => x.state === stCode)
+                  const exclItems = exclusions.filter((e) => e.excluded_state.toUpperCase() === stCode)
+                  const threshold = selected.experimental_ml_summary?.threshold_pct ?? 25
+                  let bg = '#F8FAFC'
+                  let fg = '#64748B'
+                  let border = '#E2E8F0'
+                  if (exclItems.length > 0) {
+                    bg = '#FEE2E2'
+                    fg = '#991B1B'
+                    border = '#FCA5A5'
+                  } else if (mlItem) {
+                    if (mlItem.avg_prob_pct >= threshold) {
+                      bg = '#DCFCE7'
+                      fg = '#166534'
+                      border = '#86EFAC'
+                    } else {
+                      bg = '#FEF3C7'
+                      fg = '#92400E'
+                      border = '#FCD34D'
+                    }
+                  }
+                  const tooltipParts = [
+                    `${stCode}`,
+                    mlItem ? `ML Avg: ${mlItem.avg_prob_pct}% (${mlItem.likely_count}/${mlItem.count} likely)` : 'No mailable records in batch',
+                    exclItems.length > 0 ? `Excluded: ${exclItems.map((e) => `${e.product_code} — ${e.reason}`).join('; ')}` : '',
+                  ].filter(Boolean)
+                  return (
+                    <div
+                      key={stCode}
+                      title={tooltipParts.join(' · ')}
+                      style={{
+                        padding: '6px 4px',
+                        borderRadius: 6,
+                        border: `1px solid ${border}`,
+                        backgroundColor: bg,
+                        color: fg,
+                        textAlign: 'center',
+                        fontSize: 11,
+                        fontWeight: 700,
+                        cursor: 'default',
+                      }}
+                    >
+                      <div>{stCode}</div>
+                      <div style={{ fontSize: 10, fontWeight: 500 }}>
+                        {exclItems.length > 0 ? 'EXCL' : mlItem ? `${mlItem.avg_prob_pct}%` : '—'}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
 
             <div className="mf-table-wrap">
               <table className="mf-table">
