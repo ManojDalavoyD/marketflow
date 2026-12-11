@@ -150,14 +150,22 @@ def evaluate_experimental_us_state_ml(
 
     mailable_indices: list[int] = []
     feature_rows: list[dict[str, Any]] = []
+    known_states: set[str] = set()
+    try:
+        ohe = model.named_steps["prep"].named_transformers_["cat"]
+        known_states = set(ohe.categories_[0])
+    except Exception:
+        known_states = set()
+
     for idx, rec in enumerate(records):
         if rec.get("final_status") == "MAILABLE":
             mailable_indices.append(idx)
-            age_val = rec.get("age") if rec.get("age") is not None else 40
+            raw_age = rec.get("age")
+            age_val = max(18.0, min(95.0, float(raw_age))) if raw_age is not None else 40.0
             state_val = (rec.get("state") or "OTHER").strip().upper()
             feature_rows.append(
                 {
-                    "age": float(age_val),
+                    "age": age_val,
                     "state": state_val,
                     "previously_insured": 0,
                 }
@@ -182,8 +190,9 @@ def evaluate_experimental_us_state_ml(
             age_used = int(feature_rows[pos]["age"])
             st_used = str(feature_rows[pos]["state"])
             has_dob = records[rec_idx].get("age") is not None
+            state_note = st_used if (not known_states or st_used in known_states) else f"{st_used} (fallback)"
             reason = (
-                f"State={st_used}, Age={age_used}{' (DOB)' if has_dob else ' (default)'} "
+                f"State={state_note}, Age={age_used}{' (DOB)' if has_dob else ' (default)'} "
                 f"→ {'Likely (>=25%)' if likely else 'Unlikely (<25%)'} · pending LBG calibration"
             )
             preds_out[rec_idx] = {
