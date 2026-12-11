@@ -122,15 +122,48 @@ Both RDS instances sit in private subnets (`publicly_accessible = false`). Conne
 
 ---
 
-## 5. Local Development & Verification
+## 6. Deployment Strategies
+1. **Rolling Container Deployment (Current `dev` Strategy):**
+   - `aws ecs update-service --force-new-deployment` starts new Fargate tasks from `latest` ECR tags, waits for ALB `/health` (`200 OK`) and `/` (`200 OK`) target-group checks to pass, and drains old tasks with zero downtime.
+2. **Environment Promotion (`dev` -> `qa` -> `prod`):**
+   - `infra/terraform/envs/` separates environment sizing and secrets per stage. All changes flow through GitHub feature branches (`feat/*`) -> `dev` -> `main` release PRs.
+3. **Blue/Green & Canary Ready:**
+   - Because ECS services use `target_type = "ip"` behind ALB Listener Rules, AWS CodeDeploy Blue/Green target groups can be attached without changing application code.
+
+---
+
+## 7. Stopping AWS Hosting After Demo (Cost Cleanup)
+To avoid ongoing AWS charges (RDS, ALB, Fargate, NAT/VPC) after the demo, tear down the entire stack cleanly with Terraform:
+
 ```powershell
-# Backend tests (40+ tests, local storage) & lint
+# 1. Empty S3 buckets first if force_destroy is not enabled
+aws s3 rm s3://marketflow-dev-landing --recursive --region ap-southeast-2
+aws s3 rm s3://marketflow-dev-raw --recursive --region ap-southeast-2
+aws s3 rm s3://marketflow-dev-outputs --recursive --region ap-southeast-2
+aws s3 rm s3://marketflow-dev-reference --recursive --region ap-southeast-2
+
+# 2. Destroy Terraform-managed AWS infrastructure
+cd C:\Users\manoj.d\Desktop\MarketFlow\infra\terraform
+terraform destroy -var-file="envs/dev.tfvars.example"
+```
+
+---
+
+## 8. Local Development & Offline Verification (Post-AWS Fallback)
+Even after AWS hosting is stopped, the full platform runs locally using SQLite/LocalStorage or Docker Compose:
+
+```powershell
+# Backend tests (40+ tests including 1,050,000-row benchmark) & lint
 cd C:\Users\manoj.d\Desktop\MarketFlow\backend
 $env:STORAGE_BACKEND='local'
 ..\.venv\Scripts\pytest.exe -q
 ..\.venv\Scripts\ruff.exe check app tests
 
-# Frontend typecheck & production build
+# Run Backend locally on http://localhost:8000
+..\.venv\Scripts\uvicorn.exe app.main:app --reload --port 8000
+
+# Run Frontend locally on http://localhost:5173
 cd ..\frontend
 npm run build
+npm run dev
 ```
