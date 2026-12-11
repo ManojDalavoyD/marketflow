@@ -93,6 +93,18 @@ const STAGE_LABELS: Record<string, string> = {
   selection: '7. Selection & AI',
 }
 
+function isCassStandardized(rec: JobRecord): boolean {
+  const intakeStep = (rec.step_trail || []).find((s) => s.step === 'intake')
+  const cassStep = (rec.step_trail || []).find((s) => s.step === 'postal_cass')
+  const rawAddr = intakeStep?.raw_address || ''
+  return (
+    Boolean(cassStep?.cass_changed) ||
+    (Boolean(rawAddr) &&
+      Boolean(rec.address_line_1) &&
+      rawAddr.trim().toUpperCase() !== (rec.address_line_1 || '').trim().toUpperCase())
+  )
+}
+
 export function RunDetailPage() {
   const { id } = useParams()
   const { user } = useAuth()
@@ -100,7 +112,7 @@ export function RunDetailPage() {
   const [run, setRun] = useState<RunDetail | null>(null)
   const [records, setRecords] = useState<JobRecord[]>([])
   const [aiMap, setAiMap] = useState<Record<number, AiPrediction>>({})
-  const [recordTab, setRecordTab] = useState<'ALL' | 'MAILABLE' | 'REJECTED' | 'AI'>('ALL')
+  const [recordTab, setRecordTab] = useState<'ALL' | 'MAILABLE' | 'REJECTED' | 'TRANSFORMED' | 'AI'>('ALL')
   const [reviewAction, setReviewAction] = useState<'approve' | 'reject' | null>(null)
   const [comment, setComment] = useState('')
 
@@ -161,9 +173,18 @@ export function RunDetailPage() {
       : run.total_rejected
   const stoppedStep = run.step_metrics.find((m) => m.tolerance_status === 'STOP')
 
+  const zip4EnrichedCount = records.filter((r) => Boolean(r.zip4)).length
+  const cassStdCount = records.filter((r) => isCassStandardized(r)).length
+  const ncoaMovedCount = records.filter((r) => r.ncoa_updated).length
+  const dedupeStep = run.step_metrics.find((m) => m.step_name === 'deduplication')
+  const roofsMergedCount =
+    dedupeStep?.reason_counts?.DEDUPE_HOUSEHOLD_MERGED ??
+    records.filter((r) => r.reason_code === 'DEDUPE_HOUSEHOLD_MERGED').length
+
   const visibleRecords = records.filter((r) => {
     if (recordTab === 'MAILABLE') return r.final_status === 'MAILABLE'
     if (recordTab === 'REJECTED') return r.final_status !== 'MAILABLE'
+    if (recordTab === 'TRANSFORMED') return isCassStandardized(r) || r.ncoa_updated
     return true
   })
 
@@ -327,7 +348,7 @@ export function RunDetailPage() {
         title={`Inside Job #${run.id} — Customer Records, Rejections & AI Forecast`}
         action={
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {(['ALL', 'MAILABLE', 'REJECTED', 'AI'] as const).map((tab) => (
+            {(['ALL', 'MAILABLE', 'REJECTED', 'TRANSFORMED', 'AI'] as const).map((tab) => (
               <Button
                 key={tab}
                 size="sm"
@@ -337,12 +358,45 @@ export function RunDetailPage() {
                 {tab === 'ALL' && `All (${records.length})`}
                 {tab === 'MAILABLE' && `Accepted (${records.filter((r) => r.final_status === 'MAILABLE').length})`}
                 {tab === 'REJECTED' && `Rejected (${records.filter((r) => r.final_status !== 'MAILABLE').length})`}
+                {tab === 'TRANSFORMED' &&
+                  `Standardized / Moved (${records.filter((r) => isCassStandardized(r) || r.ncoa_updated).length})`}
                 {tab === 'AI' && 'AI Conversion Forecast'}
               </Button>
             ))}
           </div>
         }
       >
+        {records.length > 0 && (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+              gap: 10,
+              marginBottom: 14,
+              padding: 10,
+              borderRadius: 8,
+              backgroundColor: 'var(--color-bg)',
+              border: '1px solid var(--color-border)',
+            }}
+          >
+            <div style={{ fontSize: 12 }}>
+              <div style={{ color: 'var(--color-text-secondary)' }}>ZIP+4 Enriched</div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--color-primary)' }}>{zip4EnrichedCount}</div>
+            </div>
+            <div style={{ fontSize: 12 }}>
+              <div style={{ color: 'var(--color-text-secondary)' }}>CASS Standardized</div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: '#166534' }}>{cassStdCount}</div>
+            </div>
+            <div style={{ fontSize: 12 }}>
+              <div style={{ color: 'var(--color-text-secondary)' }}>NCOA Moved</div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: '#1E40AF' }}>{ncoaMovedCount}</div>
+            </div>
+            <div style={{ fontSize: 12 }}>
+              <div style={{ color: 'var(--color-text-secondary)' }}>Roofs Merged</div>
+              <div style={{ fontSize: 16, fontWeight: 700 }}>{roofsMergedCount}</div>
+            </div>
+          </div>
+        )}
         {visibleRecords.length === 0 ? (
           <EmptyState
             title="No customer records stored for this view"
