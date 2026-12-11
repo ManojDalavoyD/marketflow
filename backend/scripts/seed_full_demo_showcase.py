@@ -175,7 +175,7 @@ def main() -> None:
                 u.partner_ids = default_pids
 
         created_users: list[tuple[str, str, list[str], bool]] = []
-        for email, full_name, role, codes, approved in user_specs:
+        for email, full_name, role, codes, active in user_specs:
             pids = [partners_by_code[c].id for c in codes if c in partners_by_code]
             existing = db.query(User).filter_by(email=email).first()
             if existing is None:
@@ -186,14 +186,13 @@ def main() -> None:
                         hashed_password=hash_password("StrongPass123!"),
                         role=role,
                         partner_ids=pids,
-                        is_active=True,
-                        is_approved=approved,
+                        is_active=active,
                     )
                 )
             else:
                 existing.partner_ids = pids
-                existing.is_approved = approved
-            created_users.append((email, role.value, codes, approved))
+                existing.is_active = active
+            created_users.append((email, role.value, codes, active))
         db.commit()
 
         # 3. Seed varied RuleSets (Active + Pending Approval) across presets & survivorship
@@ -356,7 +355,7 @@ def main() -> None:
             p_codes = [
                 p.code for p in db.query(Partner).filter(Partner.id.in_(u.partner_ids or [])).all()
             ] if u.partner_ids else ["ALL (Global)"]
-            print(f"  - id={u.id} | {u.email} | role={u.role.value} | approved={u.is_approved} | banks={p_codes}")
+            print(f"  - id={u.id} | {u.email} | role={u.role.value} | active={u.is_active} | banks={p_codes}")
     finally:
         db.close()
         acx.close()
