@@ -6,6 +6,7 @@ from app.core.pii import decrypt_pii, format_pii_record
 from app.db.session import get_db
 from app.models.run import RecordLineage
 from app.models.user import RoleEnum, User
+from app.pipeline.reason_codes import explain_reason_code
 from app.schemas.run import RecordLineageResponse
 
 router = APIRouter(prefix="/api/v1/lineage", tags=["lineage"])
@@ -69,6 +70,7 @@ def query_record_lineage(
                 ncoa_updated=row.ncoa_updated,
                 final_status=row.final_status,
                 reason_code=row.reason_code,
+                reason_explanation=explain_reason_code(row.reason_code),
                 propensity_score=row.propensity_score,
                 decile=row.decile,
                 key_code=row.key_code,

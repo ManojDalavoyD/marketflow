@@ -39,7 +39,7 @@ interface ExclusionItem {
 export function SuppressionPage() {
   const { user } = useAuth()
   const { notify } = useToast()
-  const today = new Date().toISOString().slice(0, 10)
+  const today = new Date().toLocaleDateString('en-CA')
   const [lists, setLists] = useState<SuppressionListItem[]>([])
   const [exclusions, setExclusions] = useState<ExclusionItem[]>([])
 

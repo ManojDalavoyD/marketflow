@@ -45,7 +45,7 @@ export function UploadPage() {
   const [selectedCampaignId, setSelectedCampaignId] = useState('')
   const [campaignCode, setCampaignCode] = useState('CAMP2026_Q4')
   const [productCode, setProductCode] = useState('TERM_LIFE')
-  const [receivedDate, setReceivedDate] = useState(new Date().toISOString().slice(0, 10))
+  const [receivedDate, setReceivedDate] = useState(new Date().toLocaleDateString('en-CA'))
 
   // AWS-style RuleSet selector (existing vs new)
   const [ruleMode, setRuleMode] = useState<'existing' | 'new'>('existing')

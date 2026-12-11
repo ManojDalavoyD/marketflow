@@ -33,7 +33,7 @@ interface JobOption {
 
 export function RulesSandboxPage() {
   const { notify } = useToast()
-  const today = new Date().toISOString().slice(0, 10)
+  const today = new Date().toLocaleDateString('en-CA')
   const [ruleSets, setRuleSets] = useState<RuleSetItem[]>([])
   const [partners, setPartners] = useState<Array<{ id: number; code: string; name: string }>>([])
   const [jobs, setJobs] = useState<JobOption[]>([])
@@ -139,7 +139,7 @@ export function RulesSandboxPage() {
               ))}
             </Select>
             <Input
-              label="Effective From (past dates disabled)"
+              label="Effective From (past dates disabled for audit integrity)"
               type="date"
               min={today}
               value={effectiveFrom}
