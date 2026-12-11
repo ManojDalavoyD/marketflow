@@ -162,26 +162,36 @@ export function DashboardPage() {
                 }}
               />
             </div>
-            <div style={{ width: 135 }}>
+            <div style={{ width: 140 }}>
               <Input
                 label=""
                 type="date"
                 title="From received date"
+                aria-label="From received date"
+                max={dateTo || undefined}
                 value={dateFrom}
                 onChange={(e) => {
-                  setDateFrom(e.target.value)
+                  const nextFrom = e.target.value
+                  setDateFrom(nextFrom)
+                  if (dateTo && nextFrom && nextFrom > dateTo) {
+                    setDateTo('')
+                  }
                   setPage(1)
                 }}
               />
             </div>
-            <div style={{ width: 135 }}>
+            <div style={{ width: 140 }}>
               <Input
                 label=""
                 type="date"
                 title="To received date"
+                aria-label="To received date"
+                min={dateFrom || undefined}
                 value={dateTo}
                 onChange={(e) => {
-                  setDateTo(e.target.value)
+                  const nextTo = e.target.value
+                  if (dateFrom && nextTo && nextTo < dateFrom) return
+                  setDateTo(nextTo)
                   setPage(1)
                 }}
               />
