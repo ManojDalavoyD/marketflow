@@ -235,12 +235,14 @@ def main() -> None:
                 if rstatus == RuleSetStatusEnum.PENDING_APPROVAL:
                     db.add(
                         ApprovalRequest(
-                            approval_type=ApprovalTypeEnum.RULE_SET_PUBLISH,
+                            request_type=ApprovalTypeEnum.RULE_CHANGE,
                             entity_type="rule_set",
-                            entity_id=rs.id,
+                            entity_id=str(rs.id),
+                            partner_id=pid,
                             status=ApprovalStatusEnum.PENDING,
-                            requested_by_user_id=admin.id,
-                            reason="Awaiting maker-checker sign-off for Q1 strict postal campaign.",
+                            maker_user_id=admin.id,
+                            maker_email=admin.email,
+                            maker_comment="Awaiting maker-checker sign-off for Q1 strict postal campaign.",
                         )
                     )
         db.commit()
