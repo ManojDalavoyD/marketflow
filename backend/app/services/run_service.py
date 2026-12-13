@@ -56,6 +56,7 @@ from app.services.audit_service import log_audit_event
 from app.services.notification_service import notify_dbm_and_partner
 from app.services.rules_service import DEFAULT_RULE_CONFIG, resolve_effective_rule_set
 from app.services.storage import StorageBackend, compute_sha256, get_storage_backend
+from app.services.widget_service import get_effective_pipeline_for_partner, get_partner_csi_map
 
 
 def _load_active_address_ref_df(db: Session) -> pl.DataFrame:
@@ -507,6 +508,18 @@ def execute_pipeline_for_run(
     cfg = rule_set.config if rule_set else DEFAULT_RULE_CONFIG
     tolerances = rule_set.tolerances if rule_set else []
 
+    active_pipe = get_effective_pipeline_for_partner(db, run.partner_id)
+    csi_flags = get_partner_csi_map(db, run.partner_id)
+    enabled_widgets: dict[str, dict[str, Any]] = {}
+    if active_pipe is not None and active_pipe.nodes_json:
+        for node in active_pipe.nodes_json:
+            wkey = str(node.get("widget_key") or "")
+            if wkey and node.get("enabled", True):
+                enabled_widgets[wkey] = dict(node.get("settings_override") or {})
+
+    def _widget_on(key: str) -> bool:
+        return active_pipe is None or not active_pipe.nodes_json or key in enabled_widgets
+
     run.layout_id = layout.id
     run.rule_set_id = rule_set.id if rule_set else None
     campaign: Campaign | None = None
@@ -616,8 +629,16 @@ def execute_pipeline_for_run(
     # Step 3: Standardisation & Simulated CASS
     if resumed_order < 3:
         in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-        addr_ref_df = _load_active_address_ref_df(db)
-        df, cass_reasons, std_changed = step_standardise_and_cass(df, addr_ref_df, cfg.get("postal", {}))
+        if _widget_on("address_hygiene"):
+            addr_ref_df = _load_active_address_ref_df(db)
+            postal_cfg = dict(cfg.get("postal", {}))
+            if "address_hygiene" in enabled_widgets:
+                w_set = enabled_widgets["address_hygiene"]
+                if "reject_missing_unit" in w_set and "reject_missing_unit" not in postal_cfg:
+                    postal_cfg["reject_missing_unit"] = bool(w_set["reject_missing_unit"])
+            df, cass_reasons, std_changed = step_standardise_and_cass(df, addr_ref_df, postal_cfg)
+        else:
+            cass_reasons, std_changed = {}, 0
         rej_cnt = sum(cass_reasons.values())
         if _record_step_metric(
             db,
@@ -638,8 +659,14 @@ def execute_pipeline_for_run(
     # Step 4: Simulated NCOA (Movers)
     if resumed_order < 4:
         in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-        movers_ref_df = _load_active_movers_ref_df(db)
-        df, ncoa_reasons, moved_cnt = step_ncoa(df, movers_ref_df, cfg.get("postal", {}))
+        if _widget_on("post_hygiene_audit"):
+            movers_ref_df = _load_active_movers_ref_df(db)
+            ncoa_cfg = dict(cfg.get("postal", {}))
+            if "ncoa_move_window_months" not in ncoa_cfg and csi_flags.get("NCOA_WINDOW_MONTHS"):
+                ncoa_cfg["ncoa_move_window_months"] = int(csi_flags["NCOA_WINDOW_MONTHS"])
+            df, ncoa_reasons, moved_cnt = step_ncoa(df, movers_ref_df, ncoa_cfg)
+        else:
+            ncoa_reasons, moved_cnt = {}, 0
         if _record_step_metric(
             db,
             run=run,
@@ -659,16 +686,20 @@ def execute_pipeline_for_run(
     # Step 5: Deduplication
     if resumed_order < 5:
         in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-        dedupe_cfg = cfg.get("deduplication", {})
-        dedupe_level = dedupe_cfg.get("level", "household")
-        match_key_preset = dedupe_cfg.get("match_key_preset", "strict")
-        survivorship = dedupe_cfg.get("survivorship", "most_recent_then_most_complete")
-        df, dedupe_reasons = step_deduplicate(
-            df,
-            level=dedupe_level,
-            match_key_preset=match_key_preset,
-            survivorship=survivorship,
-        )
+        if _widget_on("deduplication"):
+            dedupe_cfg = cfg.get("deduplication", {})
+            w_dedupe = enabled_widgets.get("deduplication", {})
+            dedupe_level = dedupe_cfg.get("level", "household" if w_dedupe.get("household_mode", True) else "individual")
+            match_key_preset = dedupe_cfg.get("match_key_preset", w_dedupe.get("match_key_preset", "strict"))
+            survivorship = dedupe_cfg.get("survivorship", w_dedupe.get("survivorship", "most_recent_then_most_complete"))
+            df, dedupe_reasons = step_deduplicate(
+                df,
+                level=dedupe_level,
+                match_key_preset=match_key_preset,
+                survivorship=survivorship,
+            )
+        else:
+            dedupe_reasons = {}
         rej_cnt = sum(dedupe_reasons.values())
         if _record_step_metric(
             db,
@@ -698,14 +729,22 @@ def execute_pipeline_for_run(
             job_suppression_list_ids=run.job_suppression_list_ids,
         )
         excl_states = _load_excluded_states(db, run.product_code, run.received_date)
+        all_us_states = {
+            "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID",
+            "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO",
+            "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA",
+            "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY",
+        }
+        if _widget_on("state_filter") and csi_flags.get("STATE_FILTER_ENABLED"):
+            csi_states = {str(s).upper().strip() for s in (csi_flags.get("STATE_FILTER_STATES") or []) if str(s).strip()}
+            if csi_states:
+                mode = str(csi_flags.get("STATE_FILTER_MODE") or "EXCLUDE").upper()
+                if mode == "INCLUDE_ONLY":
+                    excl_states = excl_states | (all_us_states - csi_states)
+                else:
+                    excl_states = excl_states | csi_states
         if campaign is not None:
             if campaign.allowed_states:
-                all_us_states = {
-                    "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID",
-                    "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO",
-                    "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA",
-                    "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY",
-                }
                 allowed_set = {s.upper().strip() for s in campaign.allowed_states}
                 # Regulatory exclusions always override campaign allowed_states
                 excl_states = excl_states | (all_us_states - allowed_set)

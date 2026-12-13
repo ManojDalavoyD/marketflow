@@ -1,0 +1,624 @@
+"""Widget Registry, Partner Flowchart Pipeline, CSI Flags, and Intake Pre-Check service."""
+
+import csv
+import hashlib
+import io
+import re
+from datetime import datetime, timezone
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from app.models.ingestion import IngestedFile
+from app.models.partner import Partner
+from app.models.user import User
+from app.models.widgets import (
+    IntakeCheck,
+    IntakeCheckStatusEnum,
+    PartnerCsiFlag,
+    PartnerPipeline,
+    WidgetDefinition,
+    WidgetExecutionModeEnum,
+    WidgetStatusEnum,
+)
+
+CANONICAL_WIDGETS: list[dict[str, Any]] = [
+    # Stage 1: Intake
+    {
+        "key": "file_upload",
+        "name": "1. File Upload",
+        "stage_number": 1,
+        "stage_name": "Intake",
+        "description": "Receives partner file via UI/SFTP/S3 and verifies filename pattern, size, encoding, and column count before entering the pipeline.",
+        "inputs_summary": "Raw CSV/XLSX file + partner intake expectations",
+        "outputs_summary": "Verified intake file or REJECTED_AT_INTAKE error",
+        "data_owner": "Partner Bank / S3 Landing",
+        "default_settings_json": {
+            "file_name_pattern": ".*\\.(csv|xlsx)$",
+            "delimiter": ",",
+            "encoding": "utf-8",
+            "max_size_mb": 250,
+            "expected_column_count": 0,
+        },
+        "settings_schema_json": [
+            {"key": "file_name_pattern", "label": "Filename Regex Pattern", "field_type": "text"},
+            {"key": "delimiter", "label": "Delimiter", "field_type": "select", "options": [",", "|", "\t", ";"]},
+            {"key": "encoding", "label": "Character Encoding", "field_type": "select", "options": ["utf-8", "latin-1"]},
+            {"key": "max_size_mb", "label": "Max File Size (MB)", "field_type": "number"},
+            {"key": "expected_column_count", "label": "Expected Columns (0 = auto)", "field_type": "number"},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
+    {
+        "key": "file_standardisation",
+        "name": "2. File Standardisation",
+        "stage_number": 1,
+        "stage_name": "Intake",
+        "description": "Maps partner column names to MarketFlow canonical layout and supports AI column-mapping suggestions with confidence gating.",
+        "inputs_summary": "Partner raw columns + Layout Map + AI aliases",
+        "outputs_summary": "Canonical DataFrame (first_name, last_name, address_line_1, city, state, zip, dob)",
+        "data_owner": "DBM / Partner Template",
+        "default_settings_json": {
+            "ai_mapping_enabled": True,
+            "ai_confidence_threshold": 0.85,
+            "date_format": "%Y-%m-%d",
+        },
+        "settings_schema_json": [
+            {"key": "ai_mapping_enabled", "label": "Enable AI Column Mapping", "field_type": "boolean"},
+            {"key": "ai_confidence_threshold", "label": "AI Confidence Threshold (0-1)", "field_type": "number"},
+            {"key": "date_format", "label": "Input Date Format", "field_type": "text"},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
+    # Stage 2: Rules and hygiene
+    {
+        "key": "client_rules",
+        "name": "3. Client Rules",
+        "stage_number": 2,
+        "stage_name": "Rules and hygiene",
+        "description": "Applies configurable client data-quality rules (mandatory fields, junk values, US state, ZIP, age 18-85) and tolerance thresholds.",
+        "inputs_summary": "Canonical rows + Published RuleSet + CSI flags",
+        "outputs_summary": "Validated rows + VAL_* rejection reasons + tolerance status",
+        "data_owner": "DBM / Partner RuleSet",
+        "default_settings_json": {"min_age": 18, "max_age": 85, "blank_address_alert_pct": 1.0},
+        "settings_schema_json": [
+            {"key": "min_age", "label": "Minimum Age", "field_type": "number"},
+            {"key": "max_age", "label": "Maximum Age", "field_type": "number"},
+            {"key": "blank_address_alert_pct", "label": "Blank Address Alert %", "field_type": "number"},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
+    {
+        "key": "address_hygiene",
+        "name": "4. Address Hygiene (CASS)",
+        "stage_number": 2,
+        "stage_name": "Rules and hygiene",
+        "description": "Standardizes addresses using USPS Publication 28 CASS/DPV reference data and appends ZIP+4 codes.",
+        "inputs_summary": "Validated rows + Acxiom/USPS AddressReference",
+        "outputs_summary": "CASS standardized addresses + ZIP+4 + undeliverable flags",
+        "data_owner": "Acxiom / USPS CASS",
+        "default_settings_json": {"cass_enabled": True, "reject_missing_unit": False, "cass_provider": "USPS_ACXIOM_RDS"},
+        "settings_schema_json": [
+            {"key": "cass_enabled", "label": "Enable CASS Standardization", "field_type": "boolean"},
+            {"key": "reject_missing_unit", "label": "Reject Missing Apt/Suite (DPV)", "field_type": "boolean"},
+            {"key": "cass_provider", "label": "CASS Provider", "field_type": "select", "options": ["USPS_ACXIOM_RDS", "LOCAL_PARQUET"]},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
+    {
+        "key": "post_hygiene_audit",
+        "name": "5. Post-Hygiene Audit (NCOA)",
+        "stage_number": 2,
+        "stage_name": "Rules and hygiene",
+        "description": "Checks post-hygiene quality and updates addresses for movers using NCOALink within the configured lookback window.",
+        "inputs_summary": "CASS-cleaned rows + NCOALink MoversReference",
+        "outputs_summary": "Updated mover addresses + NCOA_MOVED audit count",
+        "data_owner": "Acxiom / USPS NCOALink",
+        "default_settings_json": {"ncoa_window_months": 48, "apply_individual_moves": True, "apply_family_moves": True},
+        "settings_schema_json": [
+            {"key": "ncoa_window_months", "label": "NCOA Lookback Window (Months)", "field_type": "select", "options": ["18", "24", "36", "48"]},
+            {"key": "apply_individual_moves", "label": "Apply Individual Moves", "field_type": "boolean"},
+            {"key": "apply_family_moves", "label": "Apply Family/Household Moves", "field_type": "boolean"},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
+    # Stage 3: Linking and universe
+    {
+        "key": "media_link",
+        "name": "6. Media Link",
+        "stage_number": 3,
+        "stage_name": "Linking and universe",
+        "description": "Tags each record with campaign media code, mailing package, and offer code for letter-shop personalization.",
+        "inputs_summary": "Cleaned records + Campaign Media & Offer table",
+        "outputs_summary": "Records tagged with media_code & offer_code",
+        "data_owner": "DBM Campaign Team",
+        "default_settings_json": {"campaign_code": "CAMP2026_Q4", "offer_code": "OFFER_STD"},
+        "settings_schema_json": [
+            {"key": "campaign_code", "label": "Default Media/Campaign Code", "field_type": "text"},
+            {"key": "offer_code", "label": "Default Offer Code", "field_type": "text"},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
+    {
+        "key": "universe_assembly",
+        "name": "7. Universe Assembly",
+        "stage_number": 3,
+        "stage_name": "Linking and universe",
+        "description": "Assembles the candidate mailable universe combining client prospects with eligible member populations.",
+        "inputs_summary": "Media-linked prospects + Warehouse member universe",
+        "outputs_summary": "Unified candidate mailable universe",
+        "data_owner": "LBG Data Warehouse",
+        "default_settings_json": {"include_member_universe": False},
+        "settings_schema_json": [
+            {"key": "include_member_universe", "label": "Merge Warehouse Member Universe", "field_type": "boolean"},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
+    # Stage 4: Match and split
+    {
+        "key": "member_match",
+        "name": "8. Member Match",
+        "stage_number": 4,
+        "stage_name": "Match and split",
+        "description": "Matches incoming records against existing LBG/FMG members using configurable match keys to identify current policyholders.",
+        "inputs_summary": "Candidate universe + LBG CRM / House file",
+        "outputs_summary": "Records tagged is_existing_member = true/false",
+        "data_owner": "LBG CRM / Warehouse",
+        "default_settings_json": {"match_mode": "NAME_ADDR_ZIP5", "match_threshold": 0.9},
+        "settings_schema_json": [
+            {"key": "match_mode", "label": "Member Match Key", "field_type": "select", "options": ["NAME_ADDR_ZIP5", "NAME_ADDR_ZIP9", "MEMBER_ID"]},
+            {"key": "match_threshold", "label": "Fuzzy Match Threshold (0-1)", "field_type": "number"},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
+    {
+        "key": "prospect_member_split",
+        "name": "9. Prospect / Member Split",
+        "stage_number": 4,
+        "stage_name": "Match and split",
+        "description": "Splits the universe into separate Member and Prospect streams so each receives the right offer or suppression rule.",
+        "inputs_summary": "Member-matched universe + Account type CSI flag",
+        "outputs_summary": "Tagged prospect_stream and member_stream",
+        "data_owner": "MarketFlow Pipeline",
+        "default_settings_json": {"split_strategy": "SUPPRESS_MEMBERS_BY_PRODUCT"},
+        "settings_schema_json": [
+            {
+                "key": "split_strategy",
+                "label": "Split Handling",
+                "field_type": "select",
+                "options": ["SUPPRESS_MEMBERS_BY_PRODUCT", "KEEP_BOTH_STREAMS", "PROSPECTS_ONLY"],
+            },
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
+    # Stage 5: Suppression
+    {
+        "key": "global_drops",
+        "name": "10. Global Drops",
+        "stage_number": 5,
+        "stage_name": "Suppression",
+        "description": "Applies global compliance drops across all clients: Deceased, Do-Not-Mail (DMA), Prison, Nursing Home, and Federal DNC.",
+        "inputs_summary": "Candidate records + Acxiom Global Suppression Feed",
+        "outputs_summary": "Compliant records + SUPP_DECEASED / SUPP_DO_NOT_MAIL drops",
+        "data_owner": "Acxiom Global Compliance RDS",
+        "default_settings_json": {"drop_deceased": True, "drop_do_not_mail": True, "drop_prison_nursing": True},
+        "settings_schema_json": [
+            {"key": "drop_deceased", "label": "Drop Deceased (SSA DMF)", "field_type": "boolean"},
+            {"key": "drop_do_not_mail", "label": "Drop Do-Not-Mail (DMA)", "field_type": "boolean"},
+            {"key": "drop_prison_nursing", "label": "Drop Prison / Nursing Home", "field_type": "boolean"},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
+    {
+        "key": "state_filter",
+        "name": "11. State Filter",
+        "stage_number": 5,
+        "stage_name": "Suppression",
+        "description": "Keeps or removes records by US state based on client licensing CSI flags (STATE_FILTER_ENABLED, STATE_FILTER_STATES) and regulatory exclusions.",
+        "inputs_summary": "Records + CSI STATE_FILTER_STATES + StateProductExclusion",
+        "outputs_summary": "State-eligible records + SUPP_REGULATORY_STATE_EXCLUSION drops",
+        "data_owner": "Partner CSI Flags & Compliance",
+        "default_settings_json": {"mode": "EXCLUDE", "states": []},
+        "settings_schema_json": [
+            {"key": "mode", "label": "Filter Mode", "field_type": "select", "options": ["EXCLUDE", "INCLUDE_ONLY"]},
+            {"key": "states", "label": "States (comma-separated, e.g. TX,FL,CA)", "field_type": "list"},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
+    {
+        "key": "deduplication",
+        "name": "12. Deduplication",
+        "stage_number": 5,
+        "stage_name": "Suppression",
+        "description": "Removes exact duplicates and merges household residents ('1 mail per roof') using configurable match keys and survivorship rules.",
+        "inputs_summary": "Cleaned records + Match Key Preset + Survivorship rule",
+        "outputs_summary": "Deduplicated records + DEDUPE_HOUSEHOLD_MERGED reasons",
+        "data_owner": "MarketFlow Pipeline",
+        "default_settings_json": {
+            "match_key_preset": "strict",
+            "household_mode": True,
+            "survivorship": "most_recent_then_most_complete",
+        },
+        "settings_schema_json": [
+            {"key": "match_key_preset", "label": "Match Key Preset", "field_type": "select", "options": ["strict", "standard", "relaxed"]},
+            {"key": "household_mode", "label": "1 Mail Per Household (Roof)", "field_type": "boolean"},
+            {"key": "survivorship", "label": "Winner Rule", "field_type": "select", "options": ["most_recent_then_most_complete", "most_complete", "highest_propensity"]},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
+    {
+        "key": "client_suppression",
+        "name": "13. Client Suppression (JIT & CRM)",
+        "stage_number": 5,
+        "stage_name": "Suppression",
+        "description": "Applies client-specific opt-outs, product-scoped Existing Customer / Prior Responder lists, and Just-In-Time (JIT) per-run suppressions.",
+        "inputs_summary": "Records + LBG CRM + Job-Only JIT Suppression lists",
+        "outputs_summary": "Net mailable records + SUPP_EXISTING_CUSTOMER / SUPP_PRIOR_RESPONDER",
+        "data_owner": "Partner Client / LBG CRM",
+        "default_settings_json": {"suppress_existing_customers": True, "suppress_prior_responders": True, "jit_enabled": True},
+        "settings_schema_json": [
+            {"key": "suppress_existing_customers", "label": "Suppress Existing Customers", "field_type": "boolean"},
+            {"key": "suppress_prior_responders", "label": "Suppress Prior Responders", "field_type": "boolean"},
+            {"key": "jit_enabled", "label": "Allow Job-Only JIT Suppressions", "field_type": "boolean"},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
+    # Stage 6: Selection and build
+    {
+        "key": "sd_file_build",
+        "name": "14. SD File Build (Seed / Decoy)",
+        "stage_number": 6,
+        "stage_name": "Selection and build",
+        "description": "Inserts controlled seed/decoy test addresses into the mailing to verify physical letter-shop delivery and fulfilment quality.",
+        "inputs_summary": "Mailable records + FMG Seed/Decoy address list",
+        "outputs_summary": "Mailable list with inserted seed records",
+        "data_owner": "DBM / Fulfilment QA",
+        "default_settings_json": {"seed_count": 0, "seed_prefix": "SEED"},
+        "settings_schema_json": [
+            {"key": "seed_count", "label": "Seed Records to Insert", "field_type": "number"},
+            {"key": "seed_prefix", "label": "Seed Key Prefix", "field_type": "text"},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": False,
+    },
+    {
+        "key": "selection",
+        "name": "15. Selection & AI Propensity",
+        "stage_number": 6,
+        "stage_name": "Selection and build",
+        "description": "Applies AI conversion propensity ranking, nth-record sampling, and target mail quantity caps (SEL_OVER_CAP).",
+        "inputs_summary": "Net mailable records + Max quantity cap + AI model",
+        "outputs_summary": "Top-ranked selected records + SEL_OVER_CAP holds",
+        "data_owner": "MarketFlow AI / DBM",
+        "default_settings_json": {"selection_method": "HIGHEST_PROPENSITY", "max_mail_quantity": None},
+        "settings_schema_json": [
+            {"key": "selection_method", "label": "Selection Method", "field_type": "select", "options": ["HIGHEST_PROPENSITY", "NTH_RECORD", "ALL_ELIGIBLE"]},
+            {"key": "max_mail_quantity", "label": "Max Mail Quantity Cap (blank = no cap)", "field_type": "number"},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
+    {
+        "key": "spoken_key",
+        "name": "16. Spoken Key",
+        "stage_number": 6,
+        "stage_name": "Selection and build",
+        "description": "Generates a unique tracking ID / spoken key (e.g. NWL-000123) per selected record for letter-shop barcodes and response attribution.",
+        "inputs_summary": "Selected mailable records + Partner prefix",
+        "outputs_summary": "Records enriched with spoken_key tracking ID",
+        "data_owner": "MarketFlow Pipeline",
+        "default_settings_json": {"key_prefix": "MF", "zero_pad": 6},
+        "settings_schema_json": [
+            {"key": "key_prefix", "label": "Spoken Key Prefix", "field_type": "text"},
+            {"key": "zero_pad", "label": "Zero-Pad Digits", "field_type": "number"},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
+    # Stage 7: Output
+    {
+        "key": "merge_streams",
+        "name": "17. Merge Streams",
+        "stage_number": 7,
+        "stage_name": "Output",
+        "description": "Recombines Prospect and Member output streams into a single consolidated fulfilment feed when required by the letter shop.",
+        "inputs_summary": "Selected prospect_stream + member_stream",
+        "outputs_summary": "Unified output stream",
+        "data_owner": "DBM / Letter Shop Spec",
+        "default_settings_json": {"merge_mode": "PROSPECT_AND_MEMBER"},
+        "settings_schema_json": [
+            {"key": "merge_mode", "label": "Stream Merge Mode", "field_type": "select", "options": ["PROSPECT_AND_MEMBER", "PROSPECT_ONLY"]},
+        ],
+        "status": WidgetStatusEnum.DRAFT,
+        "is_active_default": False,
+    },
+    {
+        "key": "fulfilment_qc",
+        "name": "18. Fulfilment QC",
+        "stage_number": 7,
+        "stage_name": "Output",
+        "description": "Performs final record-count reconciliation, ZIP+4 completeness check, and compliance certificate generation.",
+        "inputs_summary": "Final selected stream + Stage metrics",
+        "outputs_summary": "QC-verified counts + Compliance Certificate PDF",
+        "data_owner": "DBM Fulfilment QA",
+        "default_settings_json": {"generate_certificate_pdf": True},
+        "settings_schema_json": [
+            {"key": "generate_certificate_pdf", "label": "Generate Compliance Certificate PDF", "field_type": "boolean"},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
+    {
+        "key": "letter_shop_output",
+        "name": "19. Letter Shop Output",
+        "stage_number": 7,
+        "stage_name": "Output",
+        "description": "Formats and exports the final mail-ready CSV, rejects-with-reasons audit CSV, and mid-layer hygiene diff report.",
+        "inputs_summary": "QC-verified stream",
+        "outputs_summary": "final_mail_file.csv, rejects_with_reasons.csv, mid_layer_report.csv",
+        "data_owner": "Letter Shop / S3 Outputs",
+        "default_settings_json": {"output_format": "CSV", "include_spoken_key": True},
+        "settings_schema_json": [
+            {"key": "output_format", "label": "Output Format", "field_type": "select", "options": ["CSV", "PIPE_DELIMITED"]},
+            {"key": "include_spoken_key", "label": "Include Spoken Key Column", "field_type": "boolean"},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
+]
+
+
+def seed_widgets_and_pipelines(db: Session) -> None:
+    """Idempotently seed the 19 canonical widgets and default partner pipelines/CSI flags."""
+    if db.query(WidgetDefinition).count() == 0:
+        for w in CANONICAL_WIDGETS:
+            db.add(
+                WidgetDefinition(
+                    key=w["key"],
+                    name=w["name"],
+                    stage_number=w["stage_number"],
+                    stage_name=w["stage_name"],
+                    description=w["description"],
+                    inputs_summary=w["inputs_summary"],
+                    outputs_summary=w["outputs_summary"],
+                    data_owner=w["data_owner"],
+                    execution_mode=WidgetExecutionModeEnum.BUILTIN,
+                    settings_schema_json=w["settings_schema_json"],
+                    default_settings_json=w["default_settings_json"],
+                    version=1,
+                    status=w["status"],
+                    is_active_default=w["is_active_default"],
+                )
+            )
+        db.flush()
+
+    default_nodes = [
+        {
+            "node_id": f"node_{idx + 1}",
+            "widget_key": w["key"],
+            "enabled": bool(w["is_active_default"]),
+            "order": idx + 1,
+            "settings_override": dict(w["default_settings_json"]),
+        }
+        for idx, w in enumerate(CANONICAL_WIDGETS)
+    ]
+
+    partners = db.query(Partner).all()
+    for p in partners:
+        has_pipe = db.query(PartnerPipeline).filter(PartnerPipeline.partner_id == p.id).first()
+        if not has_pipe:
+            db.add(
+                PartnerPipeline(
+                    partner_id=p.id,
+                    name=f"{p.code} Standard 7-Stage Pipeline",
+                    version=1,
+                    status=WidgetStatusEnum.PUBLISHED,
+                    nodes_json=default_nodes,
+                    published_at=datetime.now(timezone.utc),
+                )
+            )
+        has_csi = db.query(PartnerCsiFlag).filter(PartnerCsiFlag.partner_id == p.id).first()
+        if not has_csi:
+            defaults = [
+                ("STATE_FILTER_ENABLED", False, "Enable partner-level state allow/exclude filter"),
+                ("STATE_FILTER_MODE", "EXCLUDE", "EXCLUDE or INCLUDE_ONLY"),
+                ("STATE_FILTER_STATES", [], "List of 2-letter US state codes for State Filter"),
+                ("NCOA_WINDOW_MONTHS", 48, "NCOALink forwarding lookback window in months (18/24/36/48)"),
+                ("FILE_NAME_PATTERN", ".*\\.(csv|xlsx)$", "Expected partner intake filename regex"),
+                ("JIT_SUPPRESSION_ENABLED", True, "Allow Just-In-Time per-job suppression uploads"),
+            ]
+            for fk, fv, desc in defaults:
+                db.add(
+                    PartnerCsiFlag(
+                        partner_id=p.id,
+                        flag_key=fk,
+                        flag_value=fv,
+                        description=desc,
+                        version=1,
+                    )
+                )
+    db.commit()
+
+
+def get_effective_pipeline_for_partner(db: Session, partner_id: int) -> PartnerPipeline | None:
+    """Return the latest PUBLISHED pipeline for a partner, or None."""
+    return (
+        db.query(PartnerPipeline)
+        .filter(
+            PartnerPipeline.partner_id == partner_id,
+            PartnerPipeline.status == WidgetStatusEnum.PUBLISHED,
+        )
+        .order_by(PartnerPipeline.version.desc(), PartnerPipeline.id.desc())
+        .first()
+    )
+
+
+def get_partner_csi_map(db: Session, partner_id: int) -> dict[str, Any]:
+    """Return {flag_key: flag_value} for a partner."""
+    rows = db.query(PartnerCsiFlag).filter(PartnerCsiFlag.partner_id == partner_id).all()
+    return {r.flag_key: r.flag_value for r in rows}
+
+
+def run_intake_precheck(
+    db: Session,
+    *,
+    partner_id: int,
+    file_name: str,
+    raw_bytes: bytes,
+    expected_pattern: str | None = None,
+    delimiter: str = ",",
+    encoding: str = "utf-8",
+    expected_column_count: int = 0,
+    max_size_mb: int = 250,
+    actor: User | None = None,
+) -> IntakeCheck:
+    """Validate an uploaded file before pipeline execution and return READY_FOR_INTAKE or REJECTED."""
+    csi = get_partner_csi_map(db, partner_id)
+    pattern = expected_pattern or str(csi.get("FILE_NAME_PATTERN") or r".*\.(csv|xlsx)$")
+    sha256 = hashlib.sha256(raw_bytes).hexdigest()
+    size_bytes = len(raw_bytes)
+
+    checks: list[dict[str, Any]] = []
+    passed_all = True
+
+    # 1. Filename pattern check
+    try:
+        name_ok = bool(re.match(pattern, file_name, re.IGNORECASE))
+    except re.error:
+        name_ok = file_name.lower().endswith((".csv", ".xlsx"))
+    checks.append(
+        {
+            "check": "Filename Pattern",
+            "passed": name_ok,
+            "detail": f"Matched '{pattern}'" if name_ok else f"'{file_name}' does not match '{pattern}'",
+        }
+    )
+    if not name_ok:
+        passed_all = False
+
+    # 2. File size check
+    max_bytes = max_size_mb * 1024 * 1024
+    size_ok = 0 < size_bytes <= max_bytes
+    checks.append(
+        {
+            "check": "File Size",
+            "passed": size_ok,
+            "detail": f"{size_bytes:,} bytes (limit {max_size_mb} MB)" if size_ok else "File is empty or exceeds max size",
+        }
+    )
+    if not size_ok:
+        passed_all = False
+
+    # 3. Encoding & structure check
+    headers: list[str] = []
+    row_preview = 0
+    is_xlsx = file_name.lower().endswith(".xlsx")
+    enc_ok = True
+    if not is_xlsx and size_bytes > 0:
+        try:
+            text = raw_bytes.decode(encoding)
+            reader = csv.reader(io.StringIO(text), delimiter=delimiter)
+            rows = list(reader)
+            if rows:
+                headers = [h.strip() for h in rows[0]]
+                row_preview = max(0, len(rows) - 1)
+            else:
+                enc_ok = False
+        except Exception as exc:
+            enc_ok = False
+            checks.append({"check": "Encoding & Delimiter", "passed": False, "detail": str(exc)})
+            passed_all = False
+        else:
+            checks.append(
+                {
+                    "check": "Encoding & Delimiter",
+                    "passed": enc_ok and row_preview > 0,
+                    "detail": f"Readable {encoding} ({row_preview:,} data rows)" if row_preview > 0 else "Header has 0 data rows",
+                }
+            )
+            if row_preview == 0:
+                passed_all = False
+    elif is_xlsx and size_bytes > 0:
+        checks.append({"check": "Encoding & Delimiter", "passed": True, "detail": "Excel (.xlsx) binary container"})
+    else:
+        checks.append({"check": "Encoding & Delimiter", "passed": False, "detail": "No readable content"})
+        passed_all = False
+
+    # 4. Column count check
+    col_count = len(headers)
+    if expected_column_count > 0 and not is_xlsx:
+        col_ok = col_count == expected_column_count
+        checks.append(
+            {
+                "check": "Column Count",
+                "passed": col_ok,
+                "detail": f"{col_count} columns (expected {expected_column_count})",
+            }
+        )
+        if not col_ok:
+            passed_all = False
+    else:
+        checks.append(
+            {
+                "check": "Column Count",
+                "passed": col_count > 0 or is_xlsx,
+                "detail": f"Detected {col_count} columns" if col_count else "Excel columns detected at mapping",
+            }
+        )
+
+    # 5. SHA-256 duplicate guard
+    dup = (
+        db.query(IngestedFile)
+        .filter(IngestedFile.partner_id == partner_id, IngestedFile.sha256_checksum == sha256)
+        .first()
+    )
+    dup_ok = dup is None
+    checks.append(
+        {
+            "check": "Duplicate Guard (SHA-256)",
+            "passed": dup_ok,
+            "detail": "Unique file checksum" if dup_ok else f"Duplicate of previously ingested '{dup.file_name}'",
+        }
+    )
+    if not dup_ok:
+        passed_all = False
+
+    status_val = IntakeCheckStatusEnum.READY_FOR_INTAKE if passed_all else IntakeCheckStatusEnum.REJECTED
+    msg = (
+        f"File ready for intake ({row_preview:,} rows, {col_count} columns detected)."
+        if passed_all
+        else "File rejected at intake: " + "; ".join(c["detail"] for c in checks if not c["passed"])
+    )
+
+    rec = IntakeCheck(
+        partner_id=partner_id,
+        file_name=file_name,
+        file_size_bytes=size_bytes,
+        encoding=encoding,
+        delimiter=delimiter,
+        column_count=col_count,
+        row_count_preview=row_preview,
+        detected_headers=headers,
+        sha256_hash=sha256,
+        status=status_val,
+        message=msg,
+        checks_json=checks,
+        created_by_user_id=actor.id if actor else None,
+    )
+    db.add(rec)
+    db.commit()
+    db.refresh(rec)
+    return rec
