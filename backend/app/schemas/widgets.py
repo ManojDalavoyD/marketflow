@@ -120,3 +120,17 @@ class IntakeCheckResponse(BaseModel):
     message: str
     checks_json: list[dict[str, Any]]
     created_at: datetime
+
+
+class WidgetCodeValidateRequest(BaseModel):
+    execution_mode: WidgetExecutionModeEnum
+    code: str = Field(min_length=1)
+    stage_number: int = Field(default=5, ge=1, le=7)
+
+
+class WidgetCodeValidateResponse(BaseModel):
+    valid: bool
+    execution_mode: WidgetExecutionModeEnum
+    runtime_target: str
+    message: str
+    warnings: list[str] = Field(default_factory=list)

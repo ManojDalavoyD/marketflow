@@ -1,3 +1,5 @@
+import ast
+import re
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -7,12 +9,20 @@ from sqlalchemy.orm import Session
 from app.api.deps import check_partner_access, get_accessible_partner_ids, require_roles
 from app.db.session import get_db
 from app.models.user import RoleEnum, User
-from app.models.widgets import PartnerCsiFlag, PartnerPipeline, WidgetDefinition, WidgetStatusEnum
+from app.models.widgets import (
+    PartnerCsiFlag,
+    PartnerPipeline,
+    WidgetDefinition,
+    WidgetExecutionModeEnum,
+    WidgetStatusEnum,
+)
 from app.schemas.widgets import (
     CsiFlagsUpdateRequest,
     PartnerCsiFlagResponse,
     PartnerPipelineCreate,
     PartnerPipelineResponse,
+    WidgetCodeValidateRequest,
+    WidgetCodeValidateResponse,
     WidgetCreateRequest,
     WidgetResponse,
 )
@@ -84,11 +94,93 @@ def create_widget_draft(
         action="WIDGET_DRAFT_CREATED",
         entity_type="widget_definition",
         entity_id=w.id,
-        new_value={"key": w.key, "version": w.version},
+        new_value={"key": w.key, "version": w.version, "stage": w.stage_number, "execution_mode": w.execution_mode.value},
     )
     db.commit()
     db.refresh(w)
     return w
+
+
+@router.post("/widgets/validate-code", response_model=WidgetCodeValidateResponse)
+def validate_widget_code(
+    payload: WidgetCodeValidateRequest,
+    _: User = Depends(require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS)),
+) -> WidgetCodeValidateResponse:
+    """Validate custom Python, SQL, or Java widget logic & return its execution target."""
+    code = payload.code.strip()
+    warnings: list[str] = []
+
+    if payload.execution_mode == WidgetExecutionModeEnum.PYTHON:
+        try:
+            tree = ast.parse(code)
+        except SyntaxError as exc:
+            return WidgetCodeValidateResponse(
+                valid=False,
+                execution_mode=payload.execution_mode,
+                runtime_target="Polars Worker (Python 3.11 + Arrow)",
+                message=f"Python syntax error at line {exc.lineno}: {exc.msg}",
+            )
+        has_transform = any(
+            isinstance(node, ast.FunctionDef) and node.name == "transform"
+            for node in tree.body
+        )
+        if not has_transform:
+            warnings.append("Define `def transform(df, settings, csi_flags):` so the worker can invoke this widget.")
+        return WidgetCodeValidateResponse(
+            valid=True,
+            execution_mode=payload.execution_mode,
+            runtime_target="Polars Worker (Python 3.11 + Arrow)",
+            message="Valid Python widget syntax. Executes vectorized in-memory on the stage DataFrame.",
+            warnings=warnings,
+        )
+
+    if payload.execution_mode == WidgetExecutionModeEnum.SQL:
+        upper = re.sub(r"\s+", " ", code.upper()).strip()
+        forbidden = ("DROP ", "DELETE ", "TRUNCATE ", "ALTER ", "UPDATE ", "INSERT ", "GRANT ", "REVOKE ")
+        hit = next((kw.strip() for kw in forbidden if kw in upper), None)
+        if hit:
+            return WidgetCodeValidateResponse(
+                valid=False,
+                execution_mode=payload.execution_mode,
+                runtime_target="PostgreSQL RDS (Company / Acxiom Read-Only)",
+                message=f"Forbidden SQL keyword '{hit}' detected. Custom SQL widgets must be read-only SELECT/WITH queries.",
+            )
+        if not (upper.startswith("SELECT ") or upper.startswith("WITH ")):
+            warnings.append("Query should start with SELECT or WITH to return enrichment/suppression rows.")
+        return WidgetCodeValidateResponse(
+            valid=True,
+            execution_mode=payload.execution_mode,
+            runtime_target="PostgreSQL RDS (Company / Acxiom Read-Only)",
+            message="Valid read-only SQL query. Executes against RDS warehouse and joins results to the stage DataFrame.",
+            warnings=warnings,
+        )
+
+    if payload.execution_mode == WidgetExecutionModeEnum.JAVA:
+        is_endpoint = code.startswith("http://") or code.startswith("https://")
+        has_class = bool(re.search(r"\bclass\s+[A-Za-z_][A-Za-z0-9_]*", code))
+        if not is_endpoint and not has_class:
+            return WidgetCodeValidateResponse(
+                valid=False,
+                execution_mode=payload.execution_mode,
+                runtime_target="JVM / Spring Boot Microservice or Spark UDF",
+                message="Provide either a Java class definition (`public class ...`) or a JVM microservice endpoint URL (`https://...`).",
+            )
+        if has_class and "apply(" not in code and "evaluate(" not in code:
+            warnings.append("Include an `evaluate(...)` or `apply(...)` method signature (or JVM HTTP endpoint) for worker dispatch.")
+        return WidgetCodeValidateResponse(
+            valid=True,
+            execution_mode=payload.execution_mode,
+            runtime_target="JVM / Spring Boot Microservice or Spark UDF",
+            message="Valid Java widget contract. Dispatches batch Arrow/JSON records to your JVM service or Spark UDF.",
+            warnings=warnings,
+        )
+
+    return WidgetCodeValidateResponse(
+        valid=True,
+        execution_mode=payload.execution_mode,
+        runtime_target="MarketFlow Built-in Polars Engine",
+        message="Built-in no-code widget uses native Polars configuration.",
+    )
 
 
 @router.post("/widgets/{widget_id}/publish", response_model=WidgetResponse)
