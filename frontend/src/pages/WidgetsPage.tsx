@@ -16,13 +16,72 @@ interface WidgetItem {
   inputs_summary: string
   outputs_summary: string
   data_owner: string
-  execution_mode: 'BUILTIN' | 'PYTHON' | 'SQL'
+  execution_mode: 'BUILTIN' | 'PYTHON' | 'SQL' | 'JAVA'
   settings_schema_json: Array<{ key: string; label: string; field_type: string; options?: string[] }>
   default_settings_json: Record<string, unknown>
   custom_code: string | null
   version: number
   status: 'DRAFT' | 'PUBLISHED' | 'ARCHIVED'
   is_active_default: boolean
+}
+
+const MODE_GUIDE: Record<
+  'BUILTIN' | 'PYTHON' | 'SQL' | 'JAVA',
+  { title: string; how: string; where: string }
+> = {
+  BUILTIN: {
+    title: 'Built-in Polars Engine (No-Code)',
+    how: 'Runs natively inside MarketFlow’s vectorized Rust/Arrow Polars engine using the JSON settings schema.',
+    where: 'Use for standard direct-mail rules, CASS/NCOA, deduplication, and thresholds without writing code.',
+  },
+  PYTHON: {
+    title: 'Python 3.11 + Polars Script',
+    how: 'Executes `def transform(df, settings, csi_flags)` in-memory on the worker DataFrame (~50k+ rows/sec).',
+    where: 'Use for custom scoring formulas, regex/name parsing, or bespoke client transformations.',
+  },
+  SQL: {
+    title: 'PostgreSQL RDS Read-Only Query',
+    how: 'Runs a read-only SELECT/WITH query against Company/Acxiom RDS and joins matched keys into the stage.',
+    where: 'Use in Stage 3 (Universe) or Stage 5 (Suppression) to look up CRM cohorts, suppression tables, or exclusions.',
+  },
+  JAVA: {
+    title: 'Java JVM Microservice / Spark UDF',
+    how: 'Dispatches batch JSON/Arrow records to an enterprise Spring Boot / JVM rule service or JAR class.',
+    where: 'Use when integrating existing bank Java underwriting, postal, or legacy mainframe-migrated rule JARs.',
+  },
+}
+
+const CODE_TEMPLATES: Record<'PYTHON' | 'SQL' | 'JAVA', { key: string; name: string; stage: string; inputs: string; outputs: string; code: string; schema: string; defaults: string }> = {
+  PYTHON: {
+    key: 'custom_python_age_tier',
+    name: 'Custom Python Age & Tier Filter',
+    stage: '2: Rules and hygiene',
+    inputs: 'Standardized Polars DataFrame',
+    outputs: 'DataFrame + custom_tier column',
+    code: `import polars as pl\n\ndef transform(df: pl.DataFrame, settings: dict, csi_flags: dict) -> pl.DataFrame:\n    min_age = int(settings.get("min_age", 21))\n    return df.with_columns(\n        pl.when(pl.col("age") >= min_age)\n        .then(pl.lit("ELIGIBLE"))\n        .otherwise(pl.lit("HOLD_UNDER_AGE"))\n        .alias("custom_tier")\n    )`,
+    schema: '[\n  {"key": "min_age", "label": "Minimum Age", "field_type": "number"}\n]',
+    defaults: '{\n  "min_age": 21\n}',
+  },
+  SQL: {
+    key: 'custom_sql_crm_cohort',
+    name: 'SQL CRM Cohort Lookup',
+    stage: '5: Suppression',
+    inputs: 'Candidate keys + product_code',
+    outputs: 'Matched CRM suppression flags',
+    code: `SELECT external_customer_id, product_code, suppression_type\nFROM crm_customer_feed\nWHERE is_active = TRUE\n  AND product_code = :product_code`,
+    schema: '[\n  {"key": "product_code", "label": "Product Code", "field_type": "text"}\n]',
+    defaults: '{\n  "product_code": "TERM_LIFE"\n}',
+  },
+  JAVA: {
+    key: 'custom_java_eligibility_svc',
+    name: 'Java Enterprise Eligibility Service',
+    stage: '6: Selection and build',
+    inputs: 'Scored candidates (Arrow/JSON batch)',
+    outputs: 'JVM eligibility decision & tracking key',
+    code: `package com.lbg.marketflow.rules;\n\npublic class EligibilityRuleService {\n    // Dispatched by MarketFlow Worker via JVM HTTP/Spark UDF\n    public RuleDecision evaluate(ProspectRecord record, Map<String, Object> settings) {\n        double minScore = ((Number) settings.getOrDefault("min_score", 0.45)).doubleValue();\n        boolean ok = record.getPropensityScore() >= minScore;\n        return new RuleDecision(ok, ok ? "APPROVED_JVM" : "BELOW_SCORE_THRESHOLD");\n    }\n}`,
+    schema: '[\n  {"key": "min_score", "label": "Min Propensity Score", "field_type": "number"}\n]',
+    defaults: '{\n  "min_score": 0.45\n}',
+  },
 }
 
 const STAGES = [
@@ -51,8 +110,15 @@ export function WidgetsPage() {
   const [inputsSummary, setInputsSummary] = useState('')
   const [outputsSummary, setOutputsSummary] = useState('')
   const [dataOwner, setDataOwner] = useState('MarketFlow Platform')
-  const [execMode, setExecMode] = useState<'BUILTIN' | 'PYTHON' | 'SQL'>('BUILTIN')
+  const [execMode, setExecMode] = useState<'BUILTIN' | 'PYTHON' | 'SQL' | 'JAVA'>('BUILTIN')
   const [customCode, setCustomCode] = useState('')
+  const [validationResult, setValidationResult] = useState<{
+    valid: boolean
+    runtime_target: string
+    message: string
+    warnings: string[]
+  } | null>(null)
+  const [validating, setValidating] = useState(false)
   const [schemaJson, setSchemaJson] = useState(
     '[\n  {"key": "threshold", "label": "Threshold", "field_type": "number"}\n]',
   )
@@ -95,6 +161,51 @@ export function WidgetsPage() {
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Failed to create widget')
     }
+  }
+
+  async function handleValidateCode() {
+    if (!customCode.trim()) {
+      notify('error', 'Enter code or load a starter template first')
+      return
+    }
+    setValidating(true)
+    try {
+      const [numStr] = stageVal.split(': ')
+      const res = await apiRequest<{
+        valid: boolean
+        runtime_target: string
+        message: string
+        warnings: string[]
+      }>('/api/v1/widgets/validate-code', {
+        method: 'POST',
+        body: JSON.stringify({
+          execution_mode: execMode,
+          code: customCode,
+          stage_number: Number(numStr) || 5,
+        }),
+      })
+      setValidationResult(res)
+      if (res.valid) notify('success', 'Code contract validated')
+      else notify('error', res.message)
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Validation failed')
+    } finally {
+      setValidating(false)
+    }
+  }
+
+  function applyTemplate(mode: 'PYTHON' | 'SQL' | 'JAVA') {
+    const tpl = CODE_TEMPLATES[mode]
+    setExecMode(mode)
+    setKey(tpl.key)
+    setName(tpl.name)
+    setStageVal(tpl.stage)
+    setInputsSummary(tpl.inputs)
+    setOutputsSummary(tpl.outputs)
+    setCustomCode(tpl.code)
+    setSchemaJson(tpl.schema)
+    setDefaultsJson(tpl.defaults)
+    setValidationResult(null)
   }
 
   async function handlePublish(id: number) {
@@ -166,12 +277,49 @@ export function WidgetsPage() {
               <Select
                 label="Execution Mode"
                 value={execMode}
-                onChange={(e) => setExecMode(e.target.value as 'BUILTIN' | 'PYTHON' | 'SQL')}
+                onChange={(e) => {
+                  setExecMode(e.target.value as 'BUILTIN' | 'PYTHON' | 'SQL' | 'JAVA')
+                  setValidationResult(null)
+                }}
               >
-                <option value="BUILTIN">BUILTIN (Configurable)</option>
-                <option value="PYTHON">PYTHON (Custom Script)</option>
-                <option value="SQL">SQL (Warehouse Query)</option>
+                <option value="BUILTIN">BUILTIN (No-Code Polars)</option>
+                <option value="PYTHON">PYTHON (Polars / Arrow Script)</option>
+                <option value="SQL">SQL (RDS Warehouse Query)</option>
+                <option value="JAVA">JAVA (JVM Microservice / Spark UDF)</option>
               </Select>
+            </div>
+
+            <div
+              style={{
+                padding: 12,
+                borderRadius: 8,
+                border: '1px solid var(--color-border)',
+                backgroundColor: 'var(--color-bg)',
+                fontSize: 12,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+                <strong>{MODE_GUIDE[execMode].title}</strong>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <Button type="button" size="sm" variant="secondary" onClick={() => applyTemplate('PYTHON')}>
+                    Load Python Template
+                  </Button>
+                  <Button type="button" size="sm" variant="secondary" onClick={() => applyTemplate('SQL')}>
+                    Load SQL Template
+                  </Button>
+                  <Button type="button" size="sm" variant="secondary" onClick={() => applyTemplate('JAVA')}>
+                    Load Java Template
+                  </Button>
+                </div>
+              </div>
+              <div><strong>How it runs:</strong> {MODE_GUIDE[execMode].how}</div>
+              <div>
+                <strong>Where it is used:</strong> {MODE_GUIDE[execMode].where} Once published, open{' '}
+                <strong>Pipeline Designer</strong> and add it to Stage {stageVal}.
+              </div>
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 }}>
@@ -229,16 +377,52 @@ export function WidgetsPage() {
                 <label className="mf-label">Custom {execMode} Logic (Audited)</label>
                 <textarea
                   className="mf-textarea"
-                  rows={5}
+                  rows={6}
                   style={{ fontFamily: 'monospace', fontSize: 12 }}
-                  placeholder={execMode === 'PYTHON' ? 'def transform(df, settings):\n    return df' : 'SELECT * FROM ...'}
+                  placeholder={
+                    execMode === 'PYTHON'
+                      ? 'def transform(df, settings, csi_flags):\n    return df'
+                      : execMode === 'SQL'
+                        ? 'SELECT external_customer_id FROM crm_customer_feed WHERE is_active = TRUE'
+                        : 'public class EligibilityRuleService { ... } // or https://jvm-rules.internal/evaluate'
+                  }
                   value={customCode}
-                  onChange={(e) => setCustomCode(e.target.value)}
+                  onChange={(e) => {
+                    setCustomCode(e.target.value)
+                    setValidationResult(null)
+                  }}
                 />
+                {validationResult && (
+                  <div
+                    style={{
+                      marginTop: 8,
+                      padding: 10,
+                      borderRadius: 6,
+                      fontSize: 12,
+                      border: `1px solid ${validationResult.valid ? 'var(--color-success)' : 'var(--color-danger)'}`,
+                      backgroundColor: validationResult.valid ? 'var(--color-success-bg)' : 'var(--color-danger-bg)',
+                    }}
+                  >
+                    <div>
+                      <strong>{validationResult.valid ? 'Valid' : 'Invalid'}</strong> ({validationResult.runtime_target}):{' '}
+                      {validationResult.message}
+                    </div>
+                    {validationResult.warnings.map((w) => (
+                      <div key={w} style={{ marginTop: 4, color: 'var(--color-warning)' }}>
+                        Warning: {w}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
-            <div>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+              {execMode !== 'BUILTIN' && (
+                <Button type="button" variant="secondary" loading={validating} onClick={handleValidateCode}>
+                  Validate {execMode} Code
+                </Button>
+              )}
               <Button type="submit">
                 <Plus size={15} /> Save Widget Draft
               </Button>
