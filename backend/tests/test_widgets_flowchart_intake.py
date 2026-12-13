@@ -167,3 +167,36 @@ def test_file_intake_precheck_ready_and_rejected(client: TestClient) -> None:
     assert bad_res.status_code == 201
     bad_body = bad_res.json()
     assert bad_body["status"] == "REJECTED"
+
+    # Ready list includes the staged file
+    ready_res = client.get("/api/v1/intake/ready?partner_id=1", headers=ops_hdr)
+    assert ready_res.status_code == 200
+    assert any(r["id"] == ok_body["id"] for r in ready_res.json())
+
+
+def test_parallel_batch_runs_from_intake(client: TestClient) -> None:
+    from datetime import date
+
+    ops_hdr = _auth(client, "ops@lbg.com")
+    # Stage two distinct intake files for partner 1
+    csv1 = b"ID,FNAME,LNAME,ADDR1,CITY,ST,ZIP,DOB\n1,Alice,Smith,,AUSTIN,TX,78701,1988-05-12\n"
+    csv2 = b"ID,FNAME,LNAME,ADDR1,CITY,ST,ZIP,DOB\n1,Bob,Jones,,AUSTIN,TX,78701,1985-04-10\n"
+    r1 = client.post("/api/v1/intake/check", headers=ops_hdr, data={"partner_id": "1"}, files={"file": ("batch1.csv", csv1, "text/csv")})
+    r2 = client.post("/api/v1/intake/check", headers=ops_hdr, data={"partner_id": "1"}, files={"file": ("batch2.csv", csv2, "text/csv")})
+    assert r1.status_code == 201 and r2.status_code == 201
+    id1, id2 = r1.json()["id"], r2.json()["id"]
+
+    batch = client.post(
+        "/api/v1/runs/batch-from-intake",
+        headers=ops_hdr,
+        data={
+            "intake_check_ids_json": f"[{id1}, {id2}]",
+            "campaign_code": "BATCH_DEMO",
+            "product_code": "DEFAULT",
+            "received_date": date.today().isoformat(),
+        },
+    )
+    assert batch.status_code == 201
+    body = batch.json()
+    assert body["count"] == 2
+    assert len(body["runs"]) == 2

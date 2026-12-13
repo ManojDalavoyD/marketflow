@@ -38,7 +38,7 @@ export function DashboardPage() {
   const [loading, setLoading] = useState(true)
   const PAGE_SIZE = 9
 
-  useEffect(() => {
+  function fetchAll() {
     Promise.all([
       apiRequest<RunItem[]>('/api/v1/runs'),
       apiRequest<PartnerItem[]>('/api/v1/partners'),
@@ -48,7 +48,18 @@ export function DashboardPage() {
         setPartners(p)
       })
       .finally(() => setLoading(false))
+  }
+
+  useEffect(() => {
+    fetchAll()
   }, [])
+
+  const hasActiveJobs = runs.some((r) => r.status === 'PENDING' || r.status === 'RUNNING')
+  useEffect(() => {
+    if (!hasActiveJobs) return
+    const timer = window.setInterval(fetchAll, 2000)
+    return () => window.clearInterval(timer)
+  }, [hasActiveJobs])
 
   const partnerMap = Object.fromEntries(partners.map((p) => [p.id, `${p.name} (${p.code})`]))
 
@@ -56,6 +67,7 @@ export function DashboardPage() {
   const totalMailable = runs.reduce((acc, r) => acc + r.total_mailable, 0)
   const totalRejected = runs.reduce((acc, r) => acc + r.total_rejected, 0)
   const completedJobs = runs.filter((r) => r.status === 'COMPLETED').length
+  const runningJobs = runs.filter((r) => r.status === 'PENDING' || r.status === 'RUNNING').length
   const needsReview = runs.filter((r) => r.status === 'NEEDS_REVIEW').length
   const activeCampaigns = new Set(runs.map((r) => r.campaign_code)).size
 
@@ -93,11 +105,21 @@ export function DashboardPage() {
             Monitor partner file intake, tolerance breaches, and mail-ready volumes
           </p>
         </div>
-        {isWriteRole(user?.role) && (
-          <Link to="/upload" style={{ textDecoration: 'none' }}>
-            <Button>Upload Partner File</Button>
-          </Link>
-        )}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <Button variant="secondary" onClick={fetchAll}>
+            Refresh
+          </Button>
+          {isWriteRole(user?.role) && (
+            <>
+              <Link to="/intake" style={{ textDecoration: 'none' }}>
+                <Button variant="secondary">1. File Intake</Button>
+              </Link>
+              <Link to="/upload" style={{ textDecoration: 'none' }}>
+                <Button>2. New Job</Button>
+              </Link>
+            </>
+          )}
+        </div>
       </div>
 
       {/* KPI Stat Cards */}
@@ -108,7 +130,11 @@ export function DashboardPage() {
           gap: 16,
         }}
       >
-        <StatCard label="Campaign Jobs" value={runs.length} subtext={`${completedJobs} completed · ${activeCampaigns} campaigns`} />
+        <StatCard
+          label="Campaign Jobs"
+          value={runs.length}
+          subtext={`${runningJobs} running · ${completedJobs} completed · ${activeCampaigns} campaigns`}
+        />
         <StatCard label="Accepted (Mailable)" value={totalMailable.toLocaleString()} accent="success" subtext={`Out of ${totalIn.toLocaleString()} records in`} />
         <StatCard label="Rejected / Filtered" value={totalRejected.toLocaleString()} accent="danger" subtext="Tagged with stage & reason" />
         <StatCard label="Paused (Needs Review)" value={needsReview} accent={needsReview > 0 ? 'warning' : 'primary'} subtext="Threshold stop breaches" />

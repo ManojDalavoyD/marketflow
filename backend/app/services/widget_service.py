@@ -9,18 +9,22 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.core.config import get_settings
 from app.models.ingestion import IngestedFile
 from app.models.partner import Partner
 from app.models.user import User
 from app.models.widgets import (
     IntakeCheck,
     IntakeCheckStatusEnum,
+    MediaOfferLink,
     PartnerCsiFlag,
     PartnerPipeline,
+    SeedDecoyAddress,
     WidgetDefinition,
     WidgetExecutionModeEnum,
     WidgetStatusEnum,
 )
+from app.services.storage import get_storage_backend
 
 CANONICAL_WIDGETS: list[dict[str, Any]] = [
     # Stage 1: Intake
@@ -167,7 +171,7 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
         "name": "8. Member Match",
         "stage_number": 4,
         "stage_name": "Match and split",
-        "description": "Matches incoming records against existing LBG/FMG members using configurable match keys to identify current policyholders.",
+        "description": "Matches incoming records against existing LBG customers using configurable match keys to identify current policyholders.",
         "inputs_summary": "Candidate universe + LBG CRM / House file",
         "outputs_summary": "Records tagged is_existing_member = true/false",
         "data_owner": "LBG CRM / Warehouse",
@@ -279,11 +283,11 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     # Stage 6: Selection and build
     {
         "key": "sd_file_build",
-        "name": "14. SD File Build (Seed / Decoy)",
+        "name": "14. Seed / Decoy QA",
         "stage_number": 6,
         "stage_name": "Selection and build",
-        "description": "Inserts controlled seed/decoy test addresses into the mailing to verify physical letter-shop delivery and fulfilment quality.",
-        "inputs_summary": "Mailable records + FMG Seed/Decoy address list",
+        "description": "Inserts controlled seed/decoy test addresses into the mailing to verify physical delivery and fulfilment quality.",
+        "inputs_summary": "Mailable records + LBG Seed/Decoy address list",
         "outputs_summary": "Mailable list with inserted seed records",
         "data_owner": "DBM / Fulfilment QA",
         "default_settings_json": {"seed_count": 0, "seed_prefix": "SEED"},
@@ -313,10 +317,10 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     },
     {
         "key": "spoken_key",
-        "name": "16. Spoken Key",
+        "name": "16. Tracking Key",
         "stage_number": 6,
         "stage_name": "Selection and build",
-        "description": "Generates a unique tracking ID / spoken key (e.g. NWL-000123) per selected record for letter-shop barcodes and response attribution.",
+        "description": "Generates a unique tracking ID / barcode key (e.g. MF-000123) per selected record for print personalization and response attribution.",
         "inputs_summary": "Selected mailable records + Partner prefix",
         "outputs_summary": "Records enriched with spoken_key tracking ID",
         "data_owner": "MarketFlow Pipeline",
@@ -334,10 +338,10 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
         "name": "17. Merge Streams",
         "stage_number": 7,
         "stage_name": "Output",
-        "description": "Recombines Prospect and Member output streams into a single consolidated fulfilment feed when required by the letter shop.",
+        "description": "Recombines Prospect and Member output streams into a single consolidated fulfilment feed when required.",
         "inputs_summary": "Selected prospect_stream + member_stream",
         "outputs_summary": "Unified output stream",
-        "data_owner": "DBM / Letter Shop Spec",
+        "data_owner": "DBM Fulfilment Spec",
         "default_settings_json": {"merge_mode": "PROSPECT_AND_MEMBER"},
         "settings_schema_json": [
             {"key": "merge_mode", "label": "Stream Merge Mode", "field_type": "select", "options": ["PROSPECT_AND_MEMBER", "PROSPECT_ONLY"]},
@@ -363,13 +367,13 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     },
     {
         "key": "letter_shop_output",
-        "name": "19. Letter Shop Output",
+        "name": "19. Mail-Ready Output",
         "stage_number": 7,
         "stage_name": "Output",
         "description": "Formats and exports the final mail-ready CSV, rejects-with-reasons audit CSV, and mid-layer hygiene diff report.",
         "inputs_summary": "QC-verified stream",
         "outputs_summary": "final_mail_file.csv, rejects_with_reasons.csv, mid_layer_report.csv",
-        "data_owner": "Letter Shop / S3 Outputs",
+        "data_owner": "Fulfilment / S3 Outputs",
         "default_settings_json": {"output_format": "CSV", "include_spoken_key": True},
         "settings_schema_json": [
             {"key": "output_format", "label": "Output Format", "field_type": "select", "options": ["CSV", "PIPE_DELIMITED"]},
@@ -405,15 +409,16 @@ def seed_widgets_and_pipelines(db: Session) -> None:
             )
         db.flush()
 
+    active_defaults = [w for w in CANONICAL_WIDGETS if w["is_active_default"]]
     default_nodes = [
         {
             "node_id": f"node_{idx + 1}",
             "widget_key": w["key"],
-            "enabled": bool(w["is_active_default"]),
+            "enabled": True,
             "order": idx + 1,
             "settings_override": dict(w["default_settings_json"]),
         }
-        for idx, w in enumerate(CANONICAL_WIDGETS)
+        for idx, w in enumerate(active_defaults)
     ]
 
     partners = db.query(Partner).all()
@@ -450,6 +455,41 @@ def seed_widgets_and_pipelines(db: Session) -> None:
                         version=1,
                     )
                 )
+        if db.query(MediaOfferLink).filter(MediaOfferLink.partner_id == p.id).count() == 0:
+            db.add(
+                MediaOfferLink(
+                    partner_id=p.id,
+                    campaign_code="CAMP2026_Q4",
+                    media_code=f"{p.code}_Q4_MAIL",
+                    offer_code="OFFER_TERM_250K",
+                    package_name="Standard Acquisition Letter Package",
+                )
+            )
+    if db.query(SeedDecoyAddress).count() == 0:
+        db.add_all(
+            [
+                SeedDecoyAddress(
+                    partner_id=None,
+                    first_name="QA",
+                    last_name="MONITOR",
+                    address_line_1="600 CONGRESS AVE",
+                    city="AUSTIN",
+                    state="TX",
+                    zip5="78701",
+                    seed_tag="SEED_TX_01",
+                ),
+                SeedDecoyAddress(
+                    partner_id=None,
+                    first_name="QA",
+                    last_name="AUDIT",
+                    address_line_1="200 PEACHTREE ST NW",
+                    city="ATLANTA",
+                    state="GA",
+                    zip5="30303",
+                    seed_tag="SEED_GA_02",
+                ),
+            ]
+        )
     db.commit()
 
 
@@ -478,32 +518,36 @@ def run_intake_precheck(
     partner_id: int,
     file_name: str,
     raw_bytes: bytes,
+    campaign_code: str | None = None,
     expected_pattern: str | None = None,
-    delimiter: str = ",",
-    encoding: str = "utf-8",
+    delimiter: str | None = None,
+    encoding: str | None = None,
     expected_column_count: int = 0,
     max_size_mb: int = 250,
     actor: User | None = None,
 ) -> IntakeCheck:
-    """Validate an uploaded file before pipeline execution and return READY_FOR_INTAKE or REJECTED."""
+    """Validate an uploaded file before pipeline execution and stage it when READY_FOR_INTAKE."""
+    settings = get_settings()
     csi = get_partner_csi_map(db, partner_id)
     pattern = expected_pattern or str(csi.get("FILE_NAME_PATTERN") or r".*\.(csv|xlsx)$")
     sha256 = hashlib.sha256(raw_bytes).hexdigest()
     size_bytes = len(raw_bytes)
+    used_encoding = encoding or "utf-8"
+    used_delimiter = delimiter or ","
 
     checks: list[dict[str, Any]] = []
     passed_all = True
 
-    # 1. Filename pattern check
+    # 1. File format check (.csv / .xlsx)
     try:
         name_ok = bool(re.match(pattern, file_name, re.IGNORECASE))
     except re.error:
         name_ok = file_name.lower().endswith((".csv", ".xlsx"))
     checks.append(
         {
-            "check": "Filename Pattern",
+            "check": "File Format",
             "passed": name_ok,
-            "detail": f"Matched '{pattern}'" if name_ok else f"'{file_name}' does not match '{pattern}'",
+            "detail": f"Valid prospect file '{file_name}'" if name_ok else f"Unsupported file '{file_name}' (requires .csv or .xlsx)",
         }
     )
     if not name_ok:
@@ -522,39 +566,47 @@ def run_intake_precheck(
     if not size_ok:
         passed_all = False
 
-    # 3. Encoding & structure check
+    # 3. Auto-detect encoding & structure
     headers: list[str] = []
     row_preview = 0
     is_xlsx = file_name.lower().endswith(".xlsx")
-    enc_ok = True
     if not is_xlsx and size_bytes > 0:
-        try:
-            text = raw_bytes.decode(encoding)
-            reader = csv.reader(io.StringIO(text), delimiter=delimiter)
-            rows = list(reader)
+        decoded_text: str | None = None
+        for enc_try in ([encoding] if encoding else ["utf-8", "latin-1"]):
+            try:
+                decoded_text = raw_bytes.decode(enc_try)
+                used_encoding = enc_try
+                break
+            except Exception:
+                continue
+
+        if decoded_text is None:
+            checks.append({"check": "File Structure", "passed": False, "detail": "Unreadable character encoding"})
+            passed_all = False
+        else:
+            if not delimiter:
+                first_line = decoded_text.splitlines()[0] if decoded_text.splitlines() else ""
+                for cand in [",", "|", "\t", ";"]:
+                    if cand in first_line:
+                        used_delimiter = cand
+                        break
+            rows = list(csv.reader(io.StringIO(decoded_text), delimiter=used_delimiter))
             if rows:
                 headers = [h.strip() for h in rows[0]]
                 row_preview = max(0, len(rows) - 1)
-            else:
-                enc_ok = False
-        except Exception as exc:
-            enc_ok = False
-            checks.append({"check": "Encoding & Delimiter", "passed": False, "detail": str(exc)})
-            passed_all = False
-        else:
             checks.append(
                 {
-                    "check": "Encoding & Delimiter",
-                    "passed": enc_ok and row_preview > 0,
-                    "detail": f"Readable {encoding} ({row_preview:,} data rows)" if row_preview > 0 else "Header has 0 data rows",
+                    "check": "File Structure",
+                    "passed": row_preview > 0,
+                    "detail": f"Readable {used_encoding.upper()} ({row_preview:,} data rows)" if row_preview > 0 else "Header has 0 data rows",
                 }
             )
             if row_preview == 0:
                 passed_all = False
     elif is_xlsx and size_bytes > 0:
-        checks.append({"check": "Encoding & Delimiter", "passed": True, "detail": "Excel (.xlsx) binary container"})
+        checks.append({"check": "File Structure", "passed": True, "detail": "Excel (.xlsx) binary container"})
     else:
-        checks.append({"check": "Encoding & Delimiter", "passed": False, "detail": "No readable content"})
+        checks.append({"check": "File Structure", "passed": False, "detail": "No readable content"})
         passed_all = False
 
     # 4. Column count check
@@ -573,7 +625,7 @@ def run_intake_precheck(
     else:
         checks.append(
             {
-                "check": "Column Count",
+                "check": "Columns Detected",
                 "passed": col_count > 0 or is_xlsx,
                 "detail": f"Detected {col_count} columns" if col_count else "Excel columns detected at mapping",
             }
@@ -603,16 +655,25 @@ def run_intake_precheck(
         else "File rejected at intake: " + "; ".join(c["detail"] for c in checks if not c["passed"])
     )
 
+    staged_key: str | None = None
+    if passed_all:
+        store = get_storage_backend()
+        safe_name = file_name.replace("/", "_").replace("\\", "_")
+        staged_key = f"intake_staged/partner_{partner_id}/{sha256[:12]}_{safe_name}"
+        store.put_bytes(settings.s3_bucket_landing, staged_key, raw_bytes)
+
     rec = IntakeCheck(
         partner_id=partner_id,
+        campaign_code=campaign_code.upper().strip() if campaign_code and campaign_code.strip() else None,
         file_name=file_name,
         file_size_bytes=size_bytes,
-        encoding=encoding,
-        delimiter=delimiter,
+        encoding=used_encoding,
+        delimiter=used_delimiter,
         column_count=col_count,
         row_count_preview=row_preview,
         detected_headers=headers,
         sha256_hash=sha256,
+        staged_storage_key=staged_key,
         status=status_val,
         message=msg,
         checks_json=checks,
