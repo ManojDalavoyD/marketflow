@@ -4,7 +4,10 @@ export const ALL_ROLES: RoleName[] = ['Admin', 'Data Operations', 'Analyst', 'Re
 
 export const ROUTE_ROLES: Record<string, RoleName[]> = {
   '/': ['Admin', 'Data Operations', 'Analyst', 'Read-only'],
+  '/intake': ['Admin', 'Data Operations', 'Analyst'],
   '/upload': ['Admin', 'Data Operations'],
+  '/pipeline-designer': ['Admin', 'Data Operations', 'Analyst', 'Read-only'],
+  '/widgets': ['Admin', 'Data Operations', 'Analyst', 'Read-only'],
   '/campaigns': ['Admin', 'Data Operations', 'Analyst', 'Read-only'],
   '/runs': ['Admin', 'Data Operations', 'Analyst', 'Read-only'],
   '/approvals': ['Admin', 'Data Operations', 'Analyst'],

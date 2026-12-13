@@ -3,8 +3,11 @@ import { NavLink, useLocation } from 'react-router-dom'
 import {
   Activity,
   BarChart3,
+  Blocks,
   Building2,
   CheckSquare,
+  FileCheck2,
+  GitBranch,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -19,7 +22,10 @@ import { BrandLogo } from './BrandLogo'
 
 const NAV_ITEMS = [
   { to: '/', label: 'Jobs Overview', icon: LayoutDashboard },
+  { to: '/intake', label: 'File Intake', icon: FileCheck2 },
   { to: '/upload', label: 'New Job', icon: UploadCloud },
+  { to: '/pipeline-designer', label: 'Pipeline Designer', icon: GitBranch },
+  { to: '/widgets', label: 'Widget Registry', icon: Blocks },
   { to: '/campaigns', label: 'Campaigns', icon: Megaphone },
   { to: '/dbm-reports', label: 'DBM Reports', icon: BarChart3 },
   { to: '/approvals', label: 'Approvals', icon: CheckSquare },

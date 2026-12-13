@@ -8,6 +8,7 @@ from app.api.routes.audit import router as audit_router
 from app.api.routes.auth import router as auth_router
 from app.api.routes.campaigns import router as campaigns_router
 from app.api.routes.dbm import router as dbm_router
+from app.api.routes.intake import router as intake_router
 from app.api.routes.lineage import router as lineage_router
 from app.api.routes.operations import router as operations_router
 from app.api.routes.partners import router as partners_router
@@ -15,6 +16,7 @@ from app.api.routes.reference import router as reference_router
 from app.api.routes.rules import router as rules_router
 from app.api.routes.runs import router as runs_router
 from app.api.routes.suppression import router as suppression_router
+from app.api.routes.widgets import router as widgets_router
 from app.core.config import get_settings
 from app.db.init_db import init_db, seed_initial_data
 
@@ -66,6 +68,8 @@ app.include_router(suppression_router)
 app.include_router(runs_router)
 app.include_router(lineage_router)
 app.include_router(operations_router)
+app.include_router(widgets_router)
+app.include_router(intake_router)
 
 
 @app.get("/health", tags=["operations"])
