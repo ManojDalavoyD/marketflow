@@ -100,6 +100,7 @@ class IntakeCheck(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     partner_id: Mapped[int] = mapped_column(ForeignKey("partners.id"), index=True)
+    campaign_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     file_name: Mapped[str] = mapped_column(String(255))
     file_size_bytes: Mapped[int] = mapped_column(Integer, default=0)
     encoding: Mapped[str] = mapped_column(String(32), default="utf-8")
@@ -108,6 +109,7 @@ class IntakeCheck(Base):
     row_count_preview: Mapped[int] = mapped_column(Integer, default=0)
     detected_headers: Mapped[list[str]] = mapped_column(JSON, default=list)
     sha256_hash: Mapped[str] = mapped_column(String(64), index=True)
+    staged_storage_key: Mapped[str | None] = mapped_column(String(512), nullable=True)
     status: Mapped[IntakeCheckStatusEnum] = mapped_column(Enum(IntakeCheckStatusEnum), index=True)
     message: Mapped[str] = mapped_column(String(512), default="")
     checks_json: Mapped[list[dict[str, Any]]] = mapped_column(JSON, default=list)
@@ -115,3 +117,32 @@ class IntakeCheck(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
+
+
+class MediaOfferLink(Base):
+    """Campaign media & offer mapping table used by the Media Link widget."""
+
+    __tablename__ = "media_offer_links"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    partner_id: Mapped[int] = mapped_column(ForeignKey("partners.id"), index=True)
+    campaign_code: Mapped[str] = mapped_column(String(64), index=True)
+    media_code: Mapped[str] = mapped_column(String(64), default="DM_LETTER_A")
+    offer_code: Mapped[str] = mapped_column(String(64), default="OFFER_STD")
+    package_name: Mapped[str] = mapped_column(String(128), default="Standard Direct Mail Package")
+
+
+class SeedDecoyAddress(Base):
+    """Controlled seed/decoy test addresses injected by the Seed / Decoy QA widget."""
+
+    __tablename__ = "seed_decoy_addresses"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    partner_id: Mapped[int | None] = mapped_column(ForeignKey("partners.id"), nullable=True, index=True)
+    first_name: Mapped[str] = mapped_column(String(64), default="QA")
+    last_name: Mapped[str] = mapped_column(String(64), default="SEED")
+    address_line_1: Mapped[str] = mapped_column(String(255))
+    city: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String(8))
+    zip5: Mapped[str] = mapped_column(String(10))
+    seed_tag: Mapped[str] = mapped_column(String(64), default="SEED_QA")

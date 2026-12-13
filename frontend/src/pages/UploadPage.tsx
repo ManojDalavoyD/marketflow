@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { apiRequest } from '../api/client'
-import { Button, Card, FileDropzone, Input, Select, useToast } from '../components/ui'
+import { Button, Card, Input, Select, StatusBadge, useToast } from '../components/ui'
+import { WorkflowStepper } from '../components/WorkflowStepper'
 import type { PartnerItem } from './DashboardPage'
 
 interface LayoutItem {
@@ -33,8 +34,24 @@ interface SuppressionListItem {
 export function UploadPage() {
   const { notify } = useToast()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
   const [partners, setPartners] = useState<PartnerItem[]>([])
-  const [partnerId, setPartnerId] = useState('')
+  const [partnerId, setPartnerId] = useState(searchParams.get('partner_id') || '')
+  const [readyFiles, setReadyFiles] = useState<
+    Array<{ id: number; partner_id: number; file_name: string; campaign_code: string | null; row_count_preview: number; column_count: number; detected_headers: string[] }>
+  >([])
+  const [allReadyFiles, setAllReadyFiles] = useState<
+    Array<{ id: number; partner_id: number; file_name: string; campaign_code: string | null; row_count_preview: number; column_count: number; detected_headers: string[] }>
+  >([])
+  const [runMode, setRunMode] = useState<'single' | 'batch'>('single')
+  const [batchSelectedIds, setBatchSelectedIds] = useState<number[]>([])
+  const [batchResult, setBatchResult] = useState<{
+    elapsed_seconds: number
+    count: number
+    runs: Array<{ id: number; partner_id: number; file_name: string; status: string; total_in: number; total_mailable: number; total_rejected: number }>
+  } | null>(null)
+  const [selectedIntakeId, setSelectedIntakeId] = useState(searchParams.get('intake_id') || '')
+  const [activePipeline, setActivePipeline] = useState<{ name: string; version: number; activeCount: number } | null>(null)
   const [layouts, setLayouts] = useState<LayoutItem[]>([])
   const [layoutsLoading, setLayoutsLoading] = useState(true)
   const [ruleSets, setRuleSets] = useState<RuleSetItem[]>([])
@@ -74,7 +91,6 @@ export function UploadPage() {
   const [suppressPrior, setSuppressPrior] = useState(true)
   const [selectedActiveSuppIds, setSelectedActiveSuppIds] = useState<number[]>([])
   const [jobOnlySupps, setJobOnlySupps] = useState<JobOnlySuppDraft[]>([])
-  const [file, setFile] = useState<File | null>(null)
   const [uploading, setUploading] = useState(false)
 
   // Quick Layout Mapper state (Suggestions + Manual Visual + JSON)
@@ -102,8 +118,13 @@ export function UploadPage() {
   useEffect(() => {
     apiRequest<PartnerItem[]>('/api/v1/partners').then((list) => {
       setPartners(list)
-      if (list.length > 0) setPartnerId(String(list[0].id))
+      if (!partnerId && list.length > 0) setPartnerId(String(list[0].id))
     })
+    apiRequest<
+      Array<{ id: number; partner_id: number; file_name: string; campaign_code: string | null; row_count_preview: number; column_count: number; detected_headers: string[] }>
+    >('/api/v1/intake/ready')
+      .then(setAllReadyFiles)
+      .catch(() => setAllReadyFiles([]))
     apiRequest<RuleSetItem[]>('/api/v1/rules/rule-sets')
       .then((rs) => setRuleSets(rs.filter((r) => r.status === 'ACTIVE')))
       .catch(() => setRuleSets([]))
@@ -131,20 +152,69 @@ export function UploadPage() {
       .finally(() => {
         if (!cancelled) setLayoutsLoading(false)
       })
+
+    apiRequest<Array<{ id: number; name: string; version: number; status: string; nodes_json: Array<{ enabled: boolean }> }>>(
+      `/api/v1/pipelines?partner_id=${partnerId}`,
+    )
+      .then((pipes) => {
+        if (cancelled) return
+        const pub = pipes.find((p) => p.status === 'PUBLISHED')
+        setActivePipeline(
+          pub
+            ? {
+                name: pub.name,
+                version: pub.version,
+                activeCount: pub.nodes_json.filter((n) => n.enabled).length,
+              }
+            : null,
+        )
+      })
+      .catch(() => {
+        if (!cancelled) setActivePipeline(null)
+      })
+
     return () => {
       cancelled = true
     }
   }, [partnerId])
 
+  useEffect(() => {
+    if (!partnerId) return
+    const qs = campaignCode.trim()
+      ? `?partner_id=${partnerId}&campaign_code=${encodeURIComponent(campaignCode.trim())}`
+      : `?partner_id=${partnerId}`
+    apiRequest<
+      Array<{ id: number; partner_id: number; file_name: string; campaign_code: string | null; row_count_preview: number; column_count: number; detected_headers: string[] }>
+    >(`/api/v1/intake/ready${qs}`)
+      .then((files) => {
+        setReadyFiles(files)
+        const paramId = searchParams.get('intake_id')
+        const chosen =
+          (paramId && files.find((f) => String(f.id) === paramId)) ||
+          files.find((f) => String(f.id) === selectedIntakeId) ||
+          files[0]
+        if (chosen) {
+          setSelectedIntakeId(String(chosen.id))
+          applyHeadersToMapper(chosen.detected_headers || [])
+        } else {
+          setSelectedIntakeId('')
+          setDetectedHeaders([])
+          setSuggestedMap({})
+        }
+      })
+      .catch(() => setReadyFiles([]))
+  }, [partnerId, campaignCode])
+
   async function handleUpload(e: FormEvent) {
     e.preventDefault()
-    if (!file || !partnerId) {
-      notify('error', 'Select a partner and a CSV/Excel file.')
+    if (!selectedIntakeId || !partnerId) {
+      notify('error', 'Select a partner and an intake-ready file (stage a file in File Intake first).')
       return
     }
     setUploading(true)
     try {
       const fd = new FormData()
+      fd.append('intake_check_id', selectedIntakeId)
       fd.append('partner_id', partnerId)
       fd.append('campaign_code', campaignCode)
       fd.append('product_code', productCode)
@@ -201,8 +271,7 @@ export function UploadPage() {
       if (extraSuppIds.length > 0) {
         fd.append('job_suppression_list_ids_json', JSON.stringify(extraSuppIds))
       }
-      fd.append('file', file)
-      const run = await apiRequest<{ id: number; status: string }>('/api/v1/runs/upload', {
+      const run = await apiRequest<{ id: number; status: string }>('/api/v1/runs/from-intake', {
         method: 'POST',
         body: fd,
       })
@@ -219,38 +288,70 @@ export function UploadPage() {
     const h = header.trim().toLowerCase()
     if (['id', 'cust_id', 'customer_id', 'external_customer_id'].includes(h)) return 'external_customer_id'
     if (['fname', 'first_name', 'firstname', 'first'].includes(h)) return 'first_name'
-    if (['lname', 'last_name', 'lastname', 'last'].includes(h)) return 'last_name'
-    if (['addr1', 'address', 'address_line_1', 'street', 'addr'].includes(h)) return 'address_line_1'
+    if (['lname', 'last_name', 'lastname', 'last', 'surname'].includes(h)) return 'last_name'
+    if (['addr1', 'address', 'address_line_1', 'street', 'street_addr', 'addr'].includes(h)) return 'address_line_1'
     if (['city', 'town'].includes(h)) return 'city'
     if (['st', 'state', 'state_code'].includes(h)) return 'state'
-    if (['zip', 'zipcode', 'zip5', 'postal_code'].includes(h)) return 'zip'
+    if (['zip', 'zipcode', 'zip5', 'postal_code', 'postal'].includes(h)) return 'zip'
     if (['dob', 'birth_date', 'birthdate', 'date_of_birth'].includes(h)) return 'dob'
     return ''
   }
 
-  function handleFilePicked(picked: File | null) {
-    setFile(picked)
-    if (!picked || !picked.name.toLowerCase().endsWith('.csv')) {
+  function applyHeadersToMapper(headers: string[]) {
+    if (headers.length > 0) {
+      setDetectedHeaders(headers)
+      const nextMap: Record<string, string> = {}
+      for (const hdr of headers) {
+        const guessed = guessCanonicalField(hdr)
+        if (guessed) nextMap[hdr] = guessed
+      }
+      setSuggestedMap(nextMap)
+      apiRequest<{ auto_map: Record<string, string> }>('/api/v1/intake/ai-map', {
+        method: 'POST',
+        body: JSON.stringify({ headers }),
+      })
+        .then((res) => {
+          if (res.auto_map && Object.keys(res.auto_map).length > 0) {
+            setSuggestedMap(res.auto_map)
+          }
+        })
+        .catch(() => {})
+    } else {
       setDetectedHeaders([])
       setSuggestedMap({})
+    }
+  }
+
+  async function handleBatchLaunch() {
+    if (batchSelectedIds.length === 0) {
+      notify('error', 'Select at least one staged intake-ready file for parallel execution')
       return
     }
-    const reader = new FileReader()
-    reader.onload = () => {
-      const text = String(reader.result || '')
-      const firstLine = text.split(/\r?\n/)[0] || ''
-      const headers = firstLine.split(',').map((s) => s.trim().replace(/^"|"$/g, '')).filter(Boolean)
-      if (headers.length > 0) {
-        setDetectedHeaders(headers)
-        const nextMap: Record<string, string> = {}
-        for (const hdr of headers) {
-          const guessed = guessCanonicalField(hdr)
-          if (guessed) nextMap[hdr] = guessed
-        }
-        setSuggestedMap(nextMap)
+    setUploading(true)
+    setBatchResult(null)
+    try {
+      const fd = new FormData()
+      fd.append('intake_check_ids_json', JSON.stringify(batchSelectedIds))
+      fd.append('campaign_code', campaignCode)
+      fd.append('product_code', productCode)
+      fd.append('received_date', receivedDate)
+      fd.append('suppress_existing_customers', String(suppressExisting))
+      fd.append('suppress_prior_responders', String(suppressPrior))
+      if (ruleMode === 'existing' && selectedRuleSetId) {
+        fd.append('rule_set_id', selectedRuleSetId)
       }
+      const res = await apiRequest<{
+        elapsed_seconds: number
+        count: number
+        runs: Array<{ id: number; partner_id: number; file_name: string; status: string; total_in: number; total_mailable: number; total_rejected: number }>
+      }>('/api/v1/runs/batch-from-intake', { method: 'POST', body: fd })
+      setBatchResult(res)
+      notify('success', `Executed ${res.count} parallel jobs in ${res.elapsed_seconds}s`)
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Parallel batch launch failed')
+    } finally {
+      setUploading(false)
     }
-    reader.readAsText(picked.slice(0, 8192))
   }
 
   async function handleSaveLayout() {
@@ -278,13 +379,151 @@ export function UploadPage() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
-      <div>
-        <h1>Create Campaign Job</h1>
-        <p style={{ color: 'var(--color-text-secondary)', fontSize: 13, marginTop: 4 }}>
-          Select a partner, upload a prospect file, or configure partner column mapping
-        </p>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+        <div>
+          <h1>Create Campaign Job</h1>
+          <p style={{ color: 'var(--color-text-secondary)', fontSize: 13, marginTop: 4 }}>
+            Run a single staged intake file or launch multiple jobs in parallel across partners
+          </p>
+        </div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <Button
+            type="button"
+            variant={runMode === 'single' ? 'primary' : 'secondary'}
+            onClick={() => setRunMode('single')}
+          >
+            Single Job
+          </Button>
+          <Button
+            type="button"
+            variant={runMode === 'batch' ? 'primary' : 'secondary'}
+            onClick={() => setRunMode('batch')}
+          >
+            Parallel Batch ({allReadyFiles.length} Ready)
+          </Button>
+        </div>
       </div>
 
+      <WorkflowStepper
+        currentStep={4}
+        purpose="Pick a Partner Bank, select a validated file from File Intake, verify Auto-Map column mappings if needed, and launch a Single Job or Parallel Batch. Every job executes that partner's active Pipeline Designer flowchart."
+      />
+
+      {runMode === 'batch' && (
+        <Card title="Parallel Batch Execution (Multi-Job Concurrent Runner)">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <p style={{ fontSize: 13, color: 'var(--color-text-secondary)' }}>
+              Select multiple staged intake-ready files (same or different partner banks) and execute them concurrently using each partner&apos;s published pipeline flowchart.
+            </p>
+            {allReadyFiles.length === 0 ? (
+              <div style={{ fontSize: 13, color: 'var(--color-text-secondary)' }}>
+                No staged intake files available yet. Go to <strong>File Intake</strong> to validate files first.
+              </div>
+            ) : (
+              <div className="mf-table-wrap">
+                <table className="mf-table">
+                  <thead>
+                    <tr>
+                      <th>Select</th>
+                      <th>Intake #</th>
+                      <th>Partner</th>
+                      <th>File</th>
+                      <th>Campaign</th>
+                      <th>Rows</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {allReadyFiles.map((rf) => {
+                      const checked = batchSelectedIds.includes(rf.id)
+                      const pName = partners.find((p) => p.id === rf.partner_id)?.code || `#${rf.partner_id}`
+                      return (
+                        <tr key={rf.id}>
+                          <td>
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() =>
+                                setBatchSelectedIds((prev) =>
+                                  checked ? prev.filter((x) => x !== rf.id) : [...prev, rf.id],
+                                )
+                              }
+                            />
+                          </td>
+                          <td>#{rf.id}</td>
+                          <td style={{ fontWeight: 600 }}>{pName}</td>
+                          <td>{rf.file_name}</td>
+                          <td>{rf.campaign_code || campaignCode}</td>
+                          <td>{rf.row_count_preview.toLocaleString()}</td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            <div style={{ display: 'flex', gap: 10 }}>
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => setBatchSelectedIds(allReadyFiles.map((f) => f.id))}
+                disabled={allReadyFiles.length === 0}
+              >
+                Select All ({allReadyFiles.length})
+              </Button>
+              <Button
+                type="button"
+                loading={uploading}
+                disabled={batchSelectedIds.length === 0}
+                onClick={handleBatchLaunch}
+              >
+                Launch {batchSelectedIds.length} Parallel Jobs
+              </Button>
+            </div>
+
+            {batchResult && (
+              <div style={{ marginTop: 8 }}>
+                <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8 }}>
+                  Completed {batchResult.count} parallel jobs in {batchResult.elapsed_seconds}s
+                </div>
+                <div className="mf-table-wrap">
+                  <table className="mf-table">
+                    <thead>
+                      <tr>
+                        <th>Job #</th>
+                        <th>File</th>
+                        <th>Status</th>
+                        <th>In</th>
+                        <th>Mailable</th>
+                        <th>Rejected</th>
+                        <th>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {batchResult.runs.map((r) => (
+                        <tr key={r.id}>
+                          <td style={{ fontWeight: 700 }}>#{r.id}</td>
+                          <td>{r.file_name}</td>
+                          <td><StatusBadge status={r.status} /></td>
+                          <td>{r.total_in.toLocaleString()}</td>
+                          <td style={{ color: 'var(--color-success)', fontWeight: 600 }}>{r.total_mailable.toLocaleString()}</td>
+                          <td style={{ color: 'var(--color-danger)', fontWeight: 600 }}>{r.total_rejected.toLocaleString()}</td>
+                          <td>
+                            <Button size="sm" variant="secondary" onClick={() => navigate(`/runs/${r.id}`)}>
+                              Inspect Job →
+                            </Button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        </Card>
+      )}
+
+      {runMode === 'single' && (
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: 24 }}>
         <Card title="New Filtering Job">
           <form onSubmit={handleUpload} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -378,42 +617,6 @@ export function UploadPage() {
                     <option value="household">Household (1 per roof)</option>
                     <option value="individual">Individual only</option>
                   </Select>
-                  <Select
-                    label="Match Key Preset"
-                    value={matchKeyPreset}
-                    onChange={(e) => setMatchKeyPreset(e.target.value as 'strict' | 'standard' | 'relaxed')}
-                  >
-                    <option value="strict">Strict (Name + Addr + ZIP9)</option>
-                    <option value="standard">Standard (Name + Addr + ZIP5)</option>
-                    <option value="relaxed">Relaxed (Last + 1st Init + ZIP5)</option>
-                  </Select>
-                  <Select
-                    label="Household Winner"
-                    value={survivorship}
-                    onChange={(e) =>
-                      setSurvivorship(
-                        e.target.value as 'most_recent_then_most_complete' | 'most_complete' | 'highest_propensity',
-                      )
-                    }
-                  >
-                    <option value="most_recent_then_most_complete">Most Recent, then Complete</option>
-                    <option value="most_complete">Most Complete Record</option>
-                    <option value="highest_propensity">Highest Propensity Score</option>
-                  </Select>
-                  <Select label="NCOA Lookback Window" value={ncoaWindow} onChange={(e) => setNcoaWindow(e.target.value)}>
-                    <option value="18">18 months (Strict)</option>
-                    <option value="24">24 months</option>
-                    <option value="36">36 months</option>
-                    <option value="48">48 months (Default)</option>
-                  </Select>
-                  <label style={{ gridColumn: '1 / -1', fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', marginTop: 2 }}>
-                    <input
-                      type="checkbox"
-                      checked={rejectMissingUnit}
-                      onChange={(e) => setRejectMissingUnit(e.target.checked)}
-                    />
-                    Reject records missing Apt / Suite (DPV Missing Unit)
-                  </label>
                 </div>
               )}
             </div>
@@ -637,8 +840,72 @@ export function UploadPage() {
                 )}
               </div>
             </div>
-            <FileDropzone file={file} onFileSelect={handleFilePicked} />
-            <Button type="submit" loading={uploading}>
+            <div
+              style={{
+                padding: 12,
+                borderRadius: 8,
+                border: '1px solid var(--color-border)',
+                backgroundColor: 'var(--color-bg)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 12,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ fontSize: 12 }}>
+                <strong>Active Partner Pipeline:</strong>{' '}
+                {activePipeline
+                  ? `${activePipeline.name} (v${activePipeline.version} · ${activePipeline.activeCount} active widgets)`
+                  : 'Default 7-Stage Pipeline'}
+              </div>
+              <Button type="button" size="sm" variant="secondary" onClick={() => navigate('/pipeline-designer')}>
+                Customize Flowchart
+              </Button>
+            </div>
+
+            {readyFiles.length === 0 ? (
+              <div
+                style={{
+                  padding: 14,
+                  borderRadius: 8,
+                  border: '1px solid var(--color-warning)',
+                  backgroundColor: 'var(--color-warning-bg)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ fontSize: 12 }}>
+                  No intake-ready files staged for this partner/campaign yet. Validate a file in <strong>File Intake</strong> first.
+                </div>
+                <Button type="button" size="sm" onClick={() => navigate('/intake')}>
+                  Go to File Intake →
+                </Button>
+              </div>
+            ) : (
+              <Select
+                label="Staged Intake-Ready File *"
+                value={selectedIntakeId}
+                onChange={(e) => {
+                  setSelectedIntakeId(e.target.value)
+                  const picked = readyFiles.find((f) => String(f.id) === e.target.value)
+                  applyHeadersToMapper(picked?.detected_headers || [])
+                }}
+                required
+              >
+                {readyFiles.map((rf) => (
+                  <option key={rf.id} value={rf.id}>
+                    #{rf.id} — {rf.file_name} ({rf.row_count_preview.toLocaleString()} rows, {rf.column_count} cols
+                    {rf.campaign_code ? `, ${rf.campaign_code}` : ''})
+                  </option>
+                ))}
+              </Select>
+            )}
+
+            <Button type="submit" loading={uploading} disabled={readyFiles.length === 0}>
               Run MarketFlow Pipeline
             </Button>
           </form>
@@ -742,6 +1009,7 @@ export function UploadPage() {
           </div>
         </Card>
       </div>
+      )}
     </div>
   )
 }

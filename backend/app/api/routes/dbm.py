@@ -203,3 +203,45 @@ def verify_dbm_report(
     db.commit()
     db.refresh(report)
     return report
+
+
+class DbmOutcomeCalibrationRequest(BaseModel):
+    actual_conversions: int = Field(ge=0)
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+@router.post("/reports/{run_id}/outcomes", response_model=DbmReportSummaryResponse)
+def record_dbm_actual_outcomes(
+    run_id: int,
+    payload: DbmOutcomeCalibrationRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST)),
+) -> DbmJobReport:
+    """Record actual campaign conversion outcomes for ML model calibration."""
+    report = db.query(DbmJobReport).filter(DbmJobReport.run_id == run_id).first()
+    if report is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="DBM report not found")
+    check_partner_access(current_user, report.partner_id)
+
+    summary = dict(report.ai_conversion_summary or {})
+    mailable = max(1, report.total_mailable or 1)
+    actual_rate = round((payload.actual_conversions / mailable) * 100.0, 2)
+    summary["actual_conversions"] = payload.actual_conversions
+    summary["actual_conversion_rate_pct"] = actual_rate
+    summary["calibrated_by"] = current_user.email
+    report.ai_conversion_summary = summary
+    if payload.notes:
+        report.verification_notes = payload.notes
+
+    log_audit_event(
+        db,
+        actor=current_user,
+        action="DBM_OUTCOME_CALIBRATED",
+        entity_type="dbm_job_report",
+        entity_id=report.id,
+        partner_id=report.partner_id,
+        new_value={"actual_conversions": payload.actual_conversions, "actual_rate_pct": actual_rate},
+    )
+    db.commit()
+    db.refresh(report)
+    return report

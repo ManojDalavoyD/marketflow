@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     celery_broker_url: str = "redis://localhost:6379/0"
     celery_result_backend: str = "redis://localhost:6379/1"
+    use_celery_dispatch: bool = False
 
     storage_backend: str = "s3"
     s3_endpoint_url: str | None = None

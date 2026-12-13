@@ -25,16 +25,23 @@ router = APIRouter(prefix="/api/v1", tags=["widgets-and-pipelines"])
 @router.get("/widgets", response_model=list[WidgetResponse])
 def list_widgets(
     status_filter: WidgetStatusEnum | None = None,
+    include_archived: bool = False,
     db: Session = Depends(get_db),
     _: User = Depends(require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST, RoleEnum.READ_ONLY)),
 ) -> list[WidgetDefinition]:
-    """List widgets in the Widget Registry."""
+    """List active (non-archived) widgets in the Widget Registry."""
     if db.query(WidgetDefinition).count() == 0:
         seed_widgets_and_pipelines(db)
     q = db.query(WidgetDefinition)
     if status_filter is not None:
         q = q.filter(WidgetDefinition.status == status_filter)
-    return q.order_by(WidgetDefinition.stage_number.asc(), WidgetDefinition.id.asc()).all()
+    elif not include_archived:
+        q = q.filter(WidgetDefinition.status != WidgetStatusEnum.ARCHIVED)
+    rows = q.order_by(WidgetDefinition.stage_number.asc(), WidgetDefinition.version.asc(), WidgetDefinition.id.asc()).all()
+    deduped: dict[str, WidgetDefinition] = {}
+    for w in rows:
+        deduped[w.key] = w
+    return sorted(deduped.values(), key=lambda x: (x.stage_number, x.id))
 
 
 @router.post("/widgets", response_model=WidgetResponse, status_code=status.HTTP_201_CREATED)

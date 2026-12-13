@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Blocks, CheckCircle2, Plus } from 'lucide-react'
 import { apiRequest } from '../api/client'
-import { Button, Card, Input, Select, StatusBadge, useToast } from '../components/ui'
+import { Button, Card, Input, Select, StatCard, StatusBadge, useToast } from '../components/ui'
+import { WorkflowStepper } from '../components/WorkflowStepper'
 import { isWriteRole } from '../config/rbac'
 import { useAuth } from '../context/AuthContext'
 
@@ -40,6 +41,7 @@ export function WidgetsPage() {
   const canEdit = isWriteRole(user?.role)
   const [widgets, setWidgets] = useState<WidgetItem[]>([])
   const [stageFilter, setStageFilter] = useState<string>('ALL')
+  const [showBuilder, setShowBuilder] = useState(false)
 
   // No-code Widget Builder form state
   const [key, setKey] = useState('')
@@ -111,14 +113,32 @@ export function WidgetsPage() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
-      <div>
-        <h1>Widget Registry &amp; No-Code Builder</h1>
-        <p style={{ color: 'var(--color-text-secondary)', fontSize: 13, marginTop: 4 }}>
-          19 configurable direct-mail widgets across 7 stages — versioned Draft/Publish lifecycle with auto-generated settings schemas
-        </p>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+        <div>
+          <h1>Widget Registry &amp; No-Code Builder</h1>
+          <p style={{ color: 'var(--color-text-secondary)', fontSize: 13, marginTop: 4 }}>
+            Reusable catalog of standard &amp; custom direct-mail building blocks used by Pipeline Designer
+          </p>
+        </div>
+        {canEdit && (
+          <Button type="button" variant={showBuilder ? 'secondary' : 'primary'} onClick={() => setShowBuilder((s) => !s)}>
+            <Plus size={15} /> {showBuilder ? 'Close Widget Builder' : 'Create Custom Widget'}
+          </Button>
+        )}
       </div>
 
-      {canEdit && (
+      <WorkflowStepper
+        currentStep={1}
+        purpose="Browse the 19 reusable direct-mail processing widgets (App Store catalog) or build a custom Python/SQL widget for special client rules. Next, go to Pipeline Designer to assemble a bank's flowchart."
+      />
+
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 16 }}>
+        <StatCard label="Total Widgets" value={widgets.length} accent="primary" />
+        <StatCard label="Published" value={widgets.filter((w) => w.status === 'PUBLISHED').length} accent="success" />
+        <StatCard label="Drafts" value={widgets.filter((w) => w.status === 'DRAFT').length} accent="warning" />
+      </div>
+
+      {canEdit && showBuilder && (
         <Card title="Widget Builder (Create Draft Widget / New Version)">
           <form onSubmit={handleCreateWidget} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 12 }}>

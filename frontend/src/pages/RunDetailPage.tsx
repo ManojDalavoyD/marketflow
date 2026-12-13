@@ -133,6 +133,13 @@ export function RunDetailPage() {
 
   useEffect(loadRun, [id])
 
+  const isRunning = run?.status === 'PENDING' || run?.status === 'RUNNING'
+  useEffect(() => {
+    if (!isRunning) return
+    const timer = window.setInterval(loadRun, 2000)
+    return () => window.clearInterval(timer)
+  }, [isRunning, id])
+
   async function submitReview() {
     if (!run || !reviewAction) return
     try {
