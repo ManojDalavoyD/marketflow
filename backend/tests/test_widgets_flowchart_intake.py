@@ -200,3 +200,49 @@ def test_parallel_batch_runs_from_intake(client: TestClient) -> None:
     body = batch.json()
     assert body["count"] == 2
     assert len(body["runs"]) == 2
+
+
+def test_custom_python_sql_java_widget_validation_and_creation(client: TestClient) -> None:
+    ops_hdr = _auth(client, "ops@lbg.com")
+
+    # 1. Validate Python, SQL (valid & forbidden), and Java contracts
+    py_ok = client.post(
+        "/api/v1/widgets/validate-code",
+        headers=ops_hdr,
+        json={"execution_mode": "PYTHON", "code": "def transform(df, settings, csi_flags):\n    return df", "stage_number": 2},
+    )
+    assert py_ok.status_code == 200 and py_ok.json()["valid"] is True
+
+    sql_bad = client.post(
+        "/api/v1/widgets/validate-code",
+        headers=ops_hdr,
+        json={"execution_mode": "SQL", "code": "DROP TABLE runs;", "stage_number": 5},
+    )
+    assert sql_bad.status_code == 200 and sql_bad.json()["valid"] is False
+
+    java_ok = client.post(
+        "/api/v1/widgets/validate-code",
+        headers=ops_hdr,
+        json={
+            "execution_mode": "JAVA",
+            "code": "public class EligibilityRuleService { public String evaluate() { return \"OK\"; } }",
+            "stage_number": 6,
+        },
+    )
+    assert java_ok.status_code == 200 and java_ok.json()["valid"] is True
+
+    # 2. Create and publish a JAVA widget draft
+    created = client.post(
+        "/api/v1/widgets",
+        headers=ops_hdr,
+        json={
+            "key": "java_elig_svc",
+            "name": "Java Eligibility Service",
+            "stage_number": 6,
+            "stage_name": "Selection and build",
+            "execution_mode": "JAVA",
+            "custom_code": "public class EligibilityRuleService { public String evaluate() { return \"OK\"; } }",
+        },
+    )
+    assert created.status_code == 201
+    assert created.json()["execution_mode"] == "JAVA"

@@ -18,6 +18,7 @@ class WidgetExecutionModeEnum(str, enum.Enum):
     BUILTIN = "BUILTIN"
     PYTHON = "PYTHON"
     SQL = "SQL"
+    JAVA = "JAVA"
 
 
 class IntakeCheckStatusEnum(str, enum.Enum):
