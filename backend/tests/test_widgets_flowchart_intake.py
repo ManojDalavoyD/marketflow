@@ -1,0 +1,169 @@
+from collections.abc import Generator
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import StaticPool
+
+from app.core.security import hash_password
+from app.db.base import Base
+from app.db.session import get_db
+from app.main import app
+from app.models.partner import Partner
+from app.models.user import RoleEnum, User
+from app.services.widget_service import seed_widgets_and_pipelines
+
+
+@pytest.fixture()
+def db_session() -> Generator[Session, None, None]:
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+    Base.metadata.create_all(bind=engine)
+    session = TestingSessionLocal()
+    session.add_all(
+        [
+            User(email="admin@lbg.com", full_name="Admin", hashed_password=hash_password("StrongPass123!"), role=RoleEnum.ADMIN, partner_ids=[]),
+            User(email="ops@lbg.com", full_name="Ops", hashed_password=hash_password("StrongPass123!"), role=RoleEnum.DATA_OPS, partner_ids=[]),
+            User(email="readonly@lbg.com", full_name="RO", hashed_password=hash_password("StrongPass123!"), role=RoleEnum.READ_ONLY, partner_ids=[1]),
+            Partner(code="BANK_A", name="First Horizon Bank", contact_email="ops@banka.com", s3_landing_prefix="partners/bank_a/inbox/"),
+        ]
+    )
+    session.commit()
+    seed_widgets_and_pipelines(session)
+    try:
+        yield session
+    finally:
+        session.close()
+
+
+@pytest.fixture()
+def client(db_session: Session) -> Generator[TestClient, None, None]:
+    def _override_get_db() -> Generator[Session, None, None]:
+        yield db_session
+
+    app.dependency_overrides[get_db] = _override_get_db
+    with TestClient(app) as tc:
+        yield tc
+    app.dependency_overrides.clear()
+
+
+def _auth(client: TestClient, email: str) -> dict[str, str]:
+    res = client.post("/api/v1/auth/login", json={"email": email, "password": "StrongPass123!"})
+    assert res.status_code == 200
+    return {"Authorization": f"Bearer {res.json()['access_token']}"}
+
+
+def test_widget_registry_seeds_19_widgets_and_builder_draft_publish(client: TestClient) -> None:
+    admin_hdr = _auth(client, "admin@lbg.com")
+    ro_hdr = _auth(client, "readonly@lbg.com")
+
+    res = client.get("/api/v1/widgets", headers=admin_hdr)
+    assert res.status_code == 200
+    widgets = res.json()
+    assert len(widgets) >= 19
+    keys = {w["key"] for w in widgets}
+    assert {"file_upload", "address_hygiene", "state_filter", "spoken_key", "letter_shop_output"}.issubset(keys)
+
+    blocked = client.post(
+        "/api/v1/widgets",
+        headers=ro_hdr,
+        json={"key": "ro_test", "name": "Blocked", "stage_number": 5, "stage_name": "Suppression"},
+    )
+    assert blocked.status_code == 403
+
+    created = client.post(
+        "/api/v1/widgets",
+        headers=admin_hdr,
+        json={
+            "key": "custom_infogroup_score",
+            "name": "Custom Infogroup Score",
+            "stage_number": 6,
+            "stage_name": "Selection and build",
+            "description": "Custom ranking enrichment",
+            "execution_mode": "PYTHON",
+            "custom_code": "def transform(df, settings):\n    return df",
+            "settings_schema_json": [{"key": "min_score", "label": "Min Score", "field_type": "number"}],
+            "default_settings_json": {"min_score": 50},
+        },
+    )
+    assert created.status_code == 201
+    w = created.json()
+    assert w["status"] == "DRAFT"
+
+    pub = client.post(f"/api/v1/widgets/{w['id']}/publish", headers=admin_hdr)
+    assert pub.status_code == 200
+    assert pub.json()["status"] == "PUBLISHED"
+
+
+def test_pipeline_flowchart_add_drop_publish_and_csi_flags(client: TestClient) -> None:
+    ops_hdr = _auth(client, "ops@lbg.com")
+
+    pipe_res = client.post(
+        "/api/v1/pipelines",
+        headers=ops_hdr,
+        json={
+            "partner_id": 1,
+            "name": "Custom Pilot Flow",
+            "nodes_json": [
+                {"node_id": "n1", "widget_key": "file_upload", "enabled": True, "order": 1, "settings_override": {}},
+                {"node_id": "n2", "widget_key": "client_rules", "enabled": True, "order": 2, "settings_override": {}},
+                {"node_id": "n3", "widget_key": "address_hygiene", "enabled": False, "order": 3, "settings_override": {}},
+                {"node_id": "n4", "widget_key": "state_filter", "enabled": True, "order": 4, "settings_override": {"mode": "INCLUDE_ONLY", "states": ["TX"]}},
+            ],
+        },
+    )
+    assert pipe_res.status_code == 201
+    pipe = pipe_res.json()
+    assert pipe["status"] == "DRAFT"
+
+    pub = client.post(f"/api/v1/pipelines/{pipe['id']}/publish", headers=ops_hdr)
+    assert pub.status_code == 200
+    assert pub.json()["status"] == "PUBLISHED"
+
+    csi = client.put(
+        "/api/v1/csi-flags/1",
+        headers=ops_hdr,
+        json={
+            "flags": [
+                {"flag_key": "STATE_FILTER_ENABLED", "flag_value": True, "description": "Enable state filter"},
+                {"flag_key": "STATE_FILTER_MODE", "flag_value": "INCLUDE_ONLY", "description": "Allow TX only"},
+                {"flag_key": "STATE_FILTER_STATES", "flag_value": ["TX"], "description": "Allowed states"},
+            ]
+        },
+    )
+    assert csi.status_code == 200
+    flags_by_key = {f["flag_key"]: f["flag_value"] for f in csi.json()}
+    assert flags_by_key["STATE_FILTER_ENABLED"] is True
+    assert flags_by_key["STATE_FILTER_STATES"] == ["TX"]
+
+
+def test_file_intake_precheck_ready_and_rejected(client: TestClient) -> None:
+    ops_hdr = _auth(client, "ops@lbg.com")
+
+    good_csv = b"ID,FNAME,LNAME,ADDR1,CITY,ST,ZIP,DOB\n1,Jane,Doe,600 CONGRESS AVE,AUSTIN,TX,78701,1988-05-12\n"
+    ok_res = client.post(
+        "/api/v1/intake/check",
+        headers=ops_hdr,
+        data={"partner_id": "1", "delimiter": ",", "encoding": "utf-8", "expected_column_count": "8"},
+        files={"file": ("northwind_20261213.csv", good_csv, "text/csv")},
+    )
+    assert ok_res.status_code == 201
+    ok_body = ok_res.json()
+    assert ok_body["status"] == "READY_FOR_INTAKE"
+    assert "File ready for intake" in ok_body["message"]
+    assert ok_body["column_count"] == 8
+
+    bad_res = client.post(
+        "/api/v1/intake/check",
+        headers=ops_hdr,
+        data={"partner_id": "1", "expected_pattern": r".*\.csv$"},
+        files={"file": ("bad_file.txt", b"hello", "text/plain")},
+    )
+    assert bad_res.status_code == 201
+    bad_body = bad_res.json()
+    assert bad_body["status"] == "REJECTED"

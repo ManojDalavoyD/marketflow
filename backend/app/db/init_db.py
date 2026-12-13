@@ -32,7 +32,14 @@ from app.models.suppression import (
     SuppressionStatusEnum,
 )
 from app.models.user import RoleEnum, User
+from app.models.widgets import (  # noqa: F401
+    IntakeCheck,
+    PartnerCsiFlag,
+    PartnerPipeline,
+    WidgetDefinition,
+)
 from app.services.rules_service import DEFAULT_RULE_CONFIG
+from app.services.widget_service import seed_widgets_and_pipelines
 
 
 def init_db() -> None:
@@ -405,3 +412,4 @@ def _seed_baseline_suppression_data(db, acxiom_db=None) -> None:
                 ]
             )
     db.commit()
+    seed_widgets_and_pipelines(db)

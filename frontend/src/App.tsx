@@ -8,12 +8,15 @@ import { ApprovalsPage } from './pages/ApprovalsPage'
 import { CampaignsPage } from './pages/CampaignsPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { DbmReportsPage } from './pages/DbmReportsPage'
+import { IntakePage } from './pages/IntakePage'
 import { LoginPage } from './pages/LoginPage'
 import { PartnersPage } from './pages/PartnersPage'
+import { PipelineDesignerPage } from './pages/PipelineDesignerPage'
 import { RulesSandboxPage } from './pages/RulesSandboxPage'
 import { RunDetailPage } from './pages/RunDetailPage'
 import { SuppressionPage } from './pages/SuppressionPage'
 import { UploadPage } from './pages/UploadPage'
+import { WidgetsPage } from './pages/WidgetsPage'
 
 function RequireRole({ allowed, children }: { allowed: RoleName[]; children: JSX.Element }) {
   const { user } = useAuth()
@@ -33,10 +36,34 @@ function ProtectedRoutes() {
       <Routes>
         <Route path="/" element={<DashboardPage />} />
         <Route
+          path="/intake"
+          element={
+            <RequireRole allowed={ROUTE_ROLES['/intake']}>
+              <IntakePage />
+            </RequireRole>
+          }
+        />
+        <Route
           path="/upload"
           element={
             <RequireRole allowed={ROUTE_ROLES['/upload']}>
               <UploadPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/pipeline-designer"
+          element={
+            <RequireRole allowed={ROUTE_ROLES['/pipeline-designer']}>
+              <PipelineDesignerPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/widgets"
+          element={
+            <RequireRole allowed={ROUTE_ROLES['/widgets']}>
+              <WidgetsPage />
             </RequireRole>
           }
         />
