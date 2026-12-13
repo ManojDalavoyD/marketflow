@@ -178,14 +178,24 @@ export function UploadPage() {
     }
   }, [partnerId])
 
+  function selectIntakeFile(picked: { id: number; campaign_code: string | null; detected_headers: string[] }) {
+    setSelectedIntakeId(String(picked.id))
+    applyHeadersToMapper(picked.detected_headers || [])
+    if (picked.campaign_code) {
+      setCampaignCode(picked.campaign_code)
+      const matched = campaigns.find((c) => c.campaign_code === picked.campaign_code)
+      if (matched) {
+        setSelectedCampaignId(String(matched.id))
+        setProductCode(matched.product_code)
+      }
+    }
+  }
+
   useEffect(() => {
     if (!partnerId) return
-    const qs = campaignCode.trim()
-      ? `?partner_id=${partnerId}&campaign_code=${encodeURIComponent(campaignCode.trim())}`
-      : `?partner_id=${partnerId}`
     apiRequest<
       Array<{ id: number; partner_id: number; file_name: string; campaign_code: string | null; row_count_preview: number; column_count: number; detected_headers: string[] }>
-    >(`/api/v1/intake/ready${qs}`)
+    >(`/api/v1/intake/ready?partner_id=${partnerId}`)
       .then((files) => {
         setReadyFiles(files)
         const paramId = searchParams.get('intake_id')
@@ -194,8 +204,7 @@ export function UploadPage() {
           files.find((f) => String(f.id) === selectedIntakeId) ||
           files[0]
         if (chosen) {
-          setSelectedIntakeId(String(chosen.id))
-          applyHeadersToMapper(chosen.detected_headers || [])
+          selectIntakeFile(chosen)
         } else {
           setSelectedIntakeId('')
           setDetectedHeaders([])
@@ -203,7 +212,7 @@ export function UploadPage() {
         }
       })
       .catch(() => setReadyFiles([]))
-  }, [partnerId, campaignCode])
+  }, [partnerId])
 
   async function handleUpload(e: FormEvent) {
     e.preventDefault()
@@ -890,9 +899,13 @@ export function UploadPage() {
                 label="Staged Intake-Ready File *"
                 value={selectedIntakeId}
                 onChange={(e) => {
-                  setSelectedIntakeId(e.target.value)
                   const picked = readyFiles.find((f) => String(f.id) === e.target.value)
-                  applyHeadersToMapper(picked?.detected_headers || [])
+                  if (picked) {
+                    selectIntakeFile(picked)
+                  } else {
+                    setSelectedIntakeId(e.target.value)
+                    applyHeadersToMapper([])
+                  }
                 }}
                 required
               >
