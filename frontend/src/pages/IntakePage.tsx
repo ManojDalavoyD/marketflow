@@ -1,13 +1,21 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { CheckCircle2, FileCheck2, XCircle, ArrowRight } from 'lucide-react'
+import { ArrowRight, CheckCircle2, FileCheck2, XCircle } from 'lucide-react'
 import { apiRequest } from '../api/client'
-import { Button, Card, FileDropzone, Input, Select, StatusBadge, useToast } from '../components/ui'
+import { Button, Card, FileDropzone, Select, StatusBadge, useToast } from '../components/ui'
+import { WorkflowStepper } from '../components/WorkflowStepper'
 
 interface PartnerOption {
   id: number
   code: string
   name: string
+}
+
+interface CampaignOption {
+  id: number
+  campaign_code: string
+  name: string
+  product_code: string
 }
 
 interface IntakeCheckItem {
@@ -19,6 +27,7 @@ interface IntakeCheckItem {
 interface IntakeCheckResult {
   id: number
   partner_id: number
+  campaign_code: string | null
   file_name: string
   file_size_bytes: number
   encoding: string
@@ -37,11 +46,9 @@ export function IntakePage() {
   const { notify } = useToast()
   const navigate = useNavigate()
   const [partners, setPartners] = useState<PartnerOption[]>([])
+  const [campaigns, setCampaigns] = useState<CampaignOption[]>([])
   const [partnerId, setPartnerId] = useState('')
-  const [expectedPattern, setExpectedPattern] = useState('.*\\.(csv|xlsx)$')
-  const [delimiter, setDelimiter] = useState(',')
-  const [encoding, setEncoding] = useState('utf-8')
-  const [expectedCols, setExpectedCols] = useState('0')
+  const [campaignCode, setCampaignCode] = useState('')
   const [file, setFile] = useState<File | null>(null)
   const [checking, setChecking] = useState(false)
   const [result, setResult] = useState<IntakeCheckResult | null>(null)
@@ -63,22 +70,22 @@ export function IntakePage() {
         loadHistory(firstId)
       }
     })
+    apiRequest<CampaignOption[]>('/api/v1/campaigns')
+      .then(setCampaigns)
+      .catch(() => setCampaigns([]))
   }, [])
 
   async function handlePreCheck(e: FormEvent) {
     e.preventDefault()
     if (!partnerId || !file) {
-      notify('error', 'Select a partner and a file to validate')
+      notify('error', 'Select a partner bank and a CSV/Excel file to validate')
       return
     }
     setChecking(true)
     try {
       const fd = new FormData()
       fd.append('partner_id', partnerId)
-      fd.append('expected_pattern', expectedPattern)
-      fd.append('delimiter', delimiter)
-      fd.append('encoding', encoding)
-      fd.append('expected_column_count', expectedCols || '0')
+      if (campaignCode) fd.append('campaign_code', campaignCode)
       fd.append('file', file)
       const res = await apiRequest<IntakeCheckResult>('/api/v1/intake/check', {
         method: 'POST',
@@ -101,14 +108,29 @@ export function IntakePage() {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
       <div>
-        <h1>File Intake &amp; Pre-Pipeline Validation</h1>
+        <h1>Step 1: File Intake &amp; Staging</h1>
         <p style={{ color: 'var(--color-text-secondary)', fontSize: 13, marginTop: 4 }}>
-          Dedicated Widget 1 pre-check: validate filename pattern, encoding, delimiter, column count &amp; duplicate SHA-256 before running the pipeline
+          Upload a partner prospect file to validate format, structure, and duplicate checksum before creating a job
         </p>
       </div>
 
+      <WorkflowStepper
+        currentStep={3}
+        purpose="Upload a bank's raw CSV or Excel file here first. MarketFlow validates format, encoding, columns, and SHA-256 duplicate checksum. Once 'File Ready for Intake' appears, click 'Create Job' to move to Step 4."
+      />
+
+      <Card title="What Happens at File Intake (5 Automated Gate Checks)">
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, fontSize: 12 }}>
+          <div><strong>1. Format Check</strong><div style={{ color: 'var(--color-text-secondary)' }}>Verifies .csv or .xlsx container</div></div>
+          <div><strong>2. Size &amp; Rows</strong><div style={{ color: 'var(--color-text-secondary)' }}>Ensures non-empty &le; 250 MB</div></div>
+          <div><strong>3. Encoding &amp; Delimiter</strong><div style={{ color: 'var(--color-text-secondary)' }}>Auto-detects UTF-8/Latin-1 &amp; separator</div></div>
+          <div><strong>4. Column Extraction</strong><div style={{ color: 'var(--color-text-secondary)' }}>Reads headers for Auto-Map</div></div>
+          <div><strong>5. SHA-256 &amp; Staging</strong><div style={{ color: 'var(--color-text-secondary)' }}>Blocks duplicates &amp; stages for New Job</div></div>
+        </div>
+      </Card>
+
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: 24 }}>
-        <Card title="1. File Upload Pre-Check">
+        <Card title="Validate & Stage Partner File">
           <form onSubmit={handlePreCheck} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <Select
               label="Partner Bank"
@@ -126,36 +148,23 @@ export function IntakePage() {
               ))}
             </Select>
 
-            <Input
-              label="Expected Filename Regex Pattern"
-              value={expectedPattern}
-              onChange={(e) => setExpectedPattern(e.target.value)}
-            />
-
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 12 }}>
-              <Select label="Delimiter" value={delimiter} onChange={(e) => setDelimiter(e.target.value)}>
-                <option value=",">Comma (,)</option>
-                <option value="|">Pipe (|)</option>
-                <option value={'\t'}>Tab (\t)</option>
-                <option value=";">Semicolon (;)</option>
-              </Select>
-              <Select label="Encoding" value={encoding} onChange={(e) => setEncoding(e.target.value)}>
-                <option value="utf-8">UTF-8</option>
-                <option value="latin-1">Latin-1</option>
-              </Select>
-              <Input
-                label="Expected Cols (0=auto)"
-                type="number"
-                min={0}
-                value={expectedCols}
-                onChange={(e) => setExpectedCols(e.target.value)}
-              />
-            </div>
+            <Select
+              label="Target Campaign (Optional)"
+              value={campaignCode}
+              onChange={(e) => setCampaignCode(e.target.value)}
+            >
+              <option value="">Any / Select at Job Creation</option>
+              {campaigns.map((c) => (
+                <option key={c.id} value={c.campaign_code}>
+                  {c.campaign_code} — {c.name} ({c.product_code})
+                </option>
+              ))}
+            </Select>
 
             <FileDropzone file={file} onFileSelect={setFile} />
 
             <Button type="submit" loading={checking}>
-              <FileCheck2 size={15} /> Run Intake Pre-Check
+              <FileCheck2 size={15} /> Validate &amp; Stage for Intake
             </Button>
           </form>
         </Card>
@@ -163,7 +172,8 @@ export function IntakePage() {
         <Card title="Intake Validation Result">
           {!result ? (
             <div style={{ color: 'var(--color-text-secondary)', fontSize: 13 }}>
-              Upload a CSV or Excel file and click <strong>Run Intake Pre-Check</strong> to verify it is ready for the pipeline.
+              Upload a CSV or Excel file and click <strong>Validate &amp; Stage for Intake</strong>. Validated files appear in the{' '}
+              <strong>New Job</strong> dropdown automatically.
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -199,9 +209,9 @@ export function IntakePage() {
                 {result.status === 'READY_FOR_INTAKE' && (
                   <Button
                     type="button"
-                    onClick={() => navigate('/upload')}
+                    onClick={() => navigate(`/upload?partner_id=${result.partner_id}&intake_id=${result.id}`)}
                   >
-                    Proceed to New Job <ArrowRight size={14} />
+                    Create Job <ArrowRight size={14} />
                   </Button>
                 )}
               </div>
@@ -258,18 +268,18 @@ export function IntakePage() {
         </Card>
       </div>
 
-      <Card title="Recent File Intake Checks">
+      <Card title="Staged & Checked Files">
         <div className="mf-table-wrap">
           <table className="mf-table">
             <thead>
               <tr>
                 <th>ID</th>
                 <th>File</th>
-                <th>Size</th>
+                <th>Campaign</th>
                 <th>Rows</th>
                 <th>Cols</th>
                 <th>Status</th>
-                <th>Message</th>
+                <th>Action</th>
               </tr>
             </thead>
             <tbody>
@@ -277,13 +287,25 @@ export function IntakePage() {
                 <tr key={r.id}>
                   <td>#{r.id}</td>
                   <td style={{ fontWeight: 600 }}>{r.file_name}</td>
-                  <td>{r.file_size_bytes.toLocaleString()} B</td>
+                  <td>{r.campaign_code || 'Any'}</td>
                   <td>{r.row_count_preview.toLocaleString()}</td>
                   <td>{r.column_count}</td>
                   <td>
                     <StatusBadge status={r.status === 'READY_FOR_INTAKE' ? 'COMPLETED' : 'FAILED'} />
                   </td>
-                  <td style={{ fontSize: 12 }}>{r.message}</td>
+                  <td>
+                    {r.status === 'READY_FOR_INTAKE' ? (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => navigate(`/upload?partner_id=${r.partner_id}&intake_id=${r.id}`)}
+                      >
+                        Use in New Job
+                      </Button>
+                    ) : (
+                      <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>—</span>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>

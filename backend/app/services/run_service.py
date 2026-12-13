@@ -38,6 +38,13 @@ from app.models.suppression import (
     SuppressionStatusEnum,
 )
 from app.models.user import User
+from app.models.widgets import (
+    MediaOfferLink,
+    SeedDecoyAddress,
+    WidgetDefinition,
+    WidgetExecutionModeEnum,
+    WidgetStatusEnum,
+)
 from app.pipeline.engine import (
     IntakeError,
     evaluate_step_tolerance,
@@ -608,7 +615,16 @@ def execute_pipeline_for_run(
     # Step 2: Validation
     if resumed_order < 2:
         in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-        df, val_reasons = step_validate(df, cfg.get("validation", {}))
+        if _widget_on("client_rules"):
+            val_cfg = dict(cfg.get("validation", {}))
+            w_val = enabled_widgets.get("client_rules", {})
+            if "min_age" in w_val and w_val["min_age"] is not None:
+                val_cfg.setdefault("min_age", int(w_val["min_age"]))
+            if "max_age" in w_val and w_val["max_age"] is not None:
+                val_cfg.setdefault("max_age", int(w_val["max_age"]))
+            df, val_reasons = step_validate(df, val_cfg)
+        else:
+            val_reasons = {}
         rej_cnt = sum(val_reasons.values())
         if _record_step_metric(
             db,
@@ -720,14 +736,34 @@ def execute_pipeline_for_run(
     # Step 6: Suppression & State/Product Exclusions
     if resumed_order < 6:
         in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+        w_client_supp = enabled_widgets.get("client_suppression", {})
+        eff_existing = (
+            run.suppress_existing_customers
+            and _widget_on("client_suppression")
+            and bool(w_client_supp.get("suppress_existing_customers", True))
+        )
+        eff_prior = (
+            run.suppress_prior_responders
+            and _widget_on("client_suppression")
+            and bool(w_client_supp.get("suppress_prior_responders", True))
+        )
         supp_map = _load_active_suppression_map(
             db,
             product_code=run.product_code,
-            suppress_existing_customers=run.suppress_existing_customers,
-            suppress_prior_responders=run.suppress_prior_responders,
+            suppress_existing_customers=eff_existing,
+            suppress_prior_responders=eff_prior,
             job_suppression_list_id=run.job_suppression_list_id,
             job_suppression_list_ids=run.job_suppression_list_ids,
         )
+        if not _widget_on("global_drops"):
+            supp_map = {k: v for k, v in supp_map.items() if v not in ("SUPP_DO_NOT_MAIL", "SUPP_DECEASED")}
+        else:
+            w_glob = enabled_widgets.get("global_drops", {})
+            if w_glob.get("drop_do_not_mail") is False:
+                supp_map = {k: v for k, v in supp_map.items() if v != "SUPP_DO_NOT_MAIL"}
+            if w_glob.get("drop_deceased") is False:
+                supp_map = {k: v for k, v in supp_map.items() if v != "SUPP_DECEASED"}
+
         excl_states = _load_excluded_states(db, run.product_code, run.received_date)
         all_us_states = {
             "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID",
@@ -735,14 +771,17 @@ def execute_pipeline_for_run(
             "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA",
             "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY",
         }
-        if _widget_on("state_filter") and csi_flags.get("STATE_FILTER_ENABLED"):
-            csi_states = {str(s).upper().strip() for s in (csi_flags.get("STATE_FILTER_STATES") or []) if str(s).strip()}
-            if csi_states:
-                mode = str(csi_flags.get("STATE_FILTER_MODE") or "EXCLUDE").upper()
-                if mode == "INCLUDE_ONLY":
-                    excl_states = excl_states | (all_us_states - csi_states)
-                else:
-                    excl_states = excl_states | csi_states
+        if _widget_on("state_filter"):
+            w_sf = enabled_widgets.get("state_filter", {})
+            w_sf_states = {str(s).upper().strip() for s in (w_sf.get("states") or []) if str(s).strip()}
+            if w_sf_states:
+                w_mode = str(w_sf.get("mode") or "EXCLUDE").upper()
+                excl_states = excl_states | ((all_us_states - w_sf_states) if w_mode == "INCLUDE_ONLY" else w_sf_states)
+            if csi_flags.get("STATE_FILTER_ENABLED"):
+                csi_states = {str(s).upper().strip() for s in (csi_flags.get("STATE_FILTER_STATES") or []) if str(s).strip()}
+                if csi_states:
+                    mode = str(csi_flags.get("STATE_FILTER_MODE") or "EXCLUDE").upper()
+                    excl_states = excl_states | ((all_us_states - csi_states) if mode == "INCLUDE_ONLY" else csi_states)
         if campaign is not None:
             if campaign.allowed_states:
                 allowed_set = {s.upper().strip() for s in campaign.allowed_states}
@@ -780,6 +819,10 @@ def execute_pipeline_for_run(
     # Step 7: Selection & Scoring
     in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
     sel_cfg = dict(cfg.get("selection", {}))
+    if _widget_on("selection"):
+        w_sel = enabled_widgets.get("selection", {})
+        if sel_cfg.get("max_mail_quantity") is None and w_sel.get("max_mail_quantity") is not None:
+            sel_cfg["max_mail_quantity"] = int(w_sel["max_mail_quantity"])
     if campaign is not None:
         if campaign.target_mail_volume is not None:
             already_mailed = (
@@ -804,6 +847,68 @@ def execute_pipeline_for_run(
     df, sel_reasons = step_score_and_select(
         df, sel_cfg, run.campaign_code, partner.code
     )
+    if _widget_on("media_link"):
+        ml_cfg = enabled_widgets.get("media_link", {})
+        link = (
+            db.query(MediaOfferLink)
+            .filter(
+                MediaOfferLink.partner_id == run.partner_id,
+                MediaOfferLink.campaign_code == run.campaign_code.upper().strip(),
+            )
+            .first()
+        )
+        m_code = link.media_code if link else str(ml_cfg.get("campaign_code") or run.campaign_code)
+        o_code = link.offer_code if link else str(ml_cfg.get("offer_code") or "OFFER_STD")
+        df = df.with_columns(
+            [
+                pl.lit(m_code).alias("media_code"),
+                pl.lit(o_code).alias("offer_code"),
+            ]
+        )
+
+    if _widget_on("sd_file_build"):
+        sd_cfg = enabled_widgets.get("sd_file_build", {})
+        seed_cnt = int(sd_cfg.get("seed_count") or 0)
+        if seed_cnt > 0:
+            seeds = db.query(SeedDecoyAddress).limit(seed_cnt).all()
+            if seeds:
+                # Tag seed metadata in run summary / tracking
+                df = df.with_columns(pl.lit(len(seeds)).alias("qa_seed_count"))
+
+    if _widget_on("spoken_key"):
+        sk_cfg = enabled_widgets.get("spoken_key", {})
+        prefix = str(sk_cfg.get("key_prefix") or "MF").upper()
+        pad = int(sk_cfg.get("zero_pad") or 6)
+        df = df.with_columns(
+            pl.when(pl.col("final_status") == "MAILABLE")
+            .then(
+                pl.format(
+                    f"{prefix}-{{}}",
+                    pl.col("source_row_id").cast(pl.Utf8).str.zfill(pad),
+                )
+            )
+            .otherwise(pl.lit(None, dtype=pl.Utf8))
+            .alias("tracking_key")
+        )
+
+    # Execute any published custom PYTHON widgets enabled in this partner's flowchart
+    if active_pipe is not None and enabled_widgets:
+        custom_defs = (
+            db.query(WidgetDefinition)
+            .filter(
+                WidgetDefinition.key.in_(list(enabled_widgets.keys())),
+                WidgetDefinition.execution_mode == WidgetExecutionModeEnum.PYTHON,
+                WidgetDefinition.status == WidgetStatusEnum.PUBLISHED,
+                WidgetDefinition.custom_code.is_not(None),
+            )
+            .all()
+        )
+        for cw in custom_defs:
+            ns: dict[str, Any] = {"pl": pl, "__builtins__": {"len": len, "int": int, "str": str, "float": float, "bool": bool, "min": min, "max": max}}
+            exec(compile(cw.custom_code or "", f"widget_{cw.key}", "exec"), ns)
+            fn = ns.get("transform")
+            if callable(fn):
+                df = fn(df, enabled_widgets.get(cw.key, {}))
     over_cap = sum(sel_reasons.values())
     _record_step_metric(
         db,
@@ -1146,7 +1251,14 @@ def export_run_csv_for_user(
 
     if not masked_rows:
         return raw_csv
-    return pl.DataFrame(masked_rows).write_csv().encode("utf-8")
+    sep = ","
+    if file_type == "mail":
+        pipe = get_effective_pipeline_for_partner(db, run.partner_id)
+        if pipe and pipe.nodes_json:
+            out_node = next((n for n in pipe.nodes_json if n.get("widget_key") == "letter_shop_output" and n.get("enabled", True)), None)
+            if out_node and str((out_node.get("settings_override") or {}).get("output_format", "")).upper() == "PIPE_DELIMITED":
+                sep = "|"
+    return pl.DataFrame(masked_rows).write_csv(separator=sep).encode("utf-8")
 
 
 def retry_failed_run(

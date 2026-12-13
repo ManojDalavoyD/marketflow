@@ -106,6 +106,7 @@ class IntakeCheckResponse(BaseModel):
 
     id: int
     partner_id: int
+    campaign_code: str | None = None
     file_name: str
     file_size_bytes: int
     encoding: str
@@ -114,6 +115,7 @@ class IntakeCheckResponse(BaseModel):
     row_count_preview: int
     detected_headers: list[str]
     sha256_hash: str
+    staged_storage_key: str | None = None
     status: IntakeCheckStatusEnum
     message: str
     checks_json: list[dict[str, Any]]
