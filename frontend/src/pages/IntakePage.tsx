@@ -54,9 +54,8 @@ export function IntakePage() {
   const [result, setResult] = useState<IntakeCheckResult | null>(null)
   const [recent, setRecent] = useState<IntakeCheckResult[]>([])
 
-  function loadHistory(pid?: string) {
-    const qs = pid ? `?partner_id=${pid}&limit=15` : '?limit=15'
-    apiRequest<IntakeCheckResult[]>(`/api/v1/intake/checks${qs}`)
+  function loadHistory() {
+    apiRequest<IntakeCheckResult[]>('/api/v1/intake/checks?limit=30')
       .then(setRecent)
       .catch(() => setRecent([]))
   }
@@ -65,11 +64,10 @@ export function IntakePage() {
     apiRequest<PartnerOption[]>('/api/v1/partners').then((list) => {
       setPartners(list)
       if (list.length > 0) {
-        const firstId = String(list[0].id)
-        setPartnerId(firstId)
-        loadHistory(firstId)
+        setPartnerId(String(list[0].id))
       }
     })
+    loadHistory()
     apiRequest<CampaignOption[]>('/api/v1/campaigns')
       .then(setCampaigns)
       .catch(() => setCampaigns([]))
@@ -92,7 +90,7 @@ export function IntakePage() {
         body: fd,
       })
       setResult(res)
-      loadHistory(partnerId)
+      loadHistory()
       if (res.status === 'READY_FOR_INTAKE') {
         notify('success', 'File ready for intake')
       } else {
@@ -135,10 +133,7 @@ export function IntakePage() {
             <Select
               label="Partner Bank"
               value={partnerId}
-              onChange={(e) => {
-                setPartnerId(e.target.value)
-                loadHistory(e.target.value)
-              }}
+              onChange={(e) => setPartnerId(e.target.value)}
               required
             >
               {partners.map((p) => (
@@ -274,6 +269,7 @@ export function IntakePage() {
             <thead>
               <tr>
                 <th>ID</th>
+                <th>Partner</th>
                 <th>File</th>
                 <th>Campaign</th>
                 <th>Rows</th>
@@ -283,9 +279,12 @@ export function IntakePage() {
               </tr>
             </thead>
             <tbody>
-              {recent.map((r) => (
+              {recent.map((r) => {
+                const p = partners.find((item) => item.id === r.partner_id)
+                return (
                 <tr key={r.id}>
                   <td>#{r.id}</td>
+                  <td>{p ? p.code : `#${r.partner_id}`}</td>
                   <td style={{ fontWeight: 600 }}>{r.file_name}</td>
                   <td>{r.campaign_code || 'Any'}</td>
                   <td>{r.row_count_preview.toLocaleString()}</td>
@@ -307,7 +306,8 @@ export function IntakePage() {
                     )}
                   </td>
                 </tr>
-              ))}
+                )
+              })}
             </tbody>
           </table>
         </div>
