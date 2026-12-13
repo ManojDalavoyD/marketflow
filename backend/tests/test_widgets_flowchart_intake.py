@@ -202,14 +202,35 @@ def test_parallel_batch_runs_from_intake(client: TestClient) -> None:
     assert len(body["runs"]) == 2
 
 
-def test_custom_python_sql_java_widget_validation_and_creation(client: TestClient) -> None:
+def test_custom_python_and_sql_widgets_execute_in_pipeline(client: TestClient, db_session: Session) -> None:
+    from datetime import date
+    from app.models.reference import AddressReference, ReferenceDataset, ReferenceDatasetStatusEnum, ReferenceDatasetTypeEnum
+
+    ds = ReferenceDataset(
+        dataset_type=ReferenceDatasetTypeEnum.ADDRESS_CASS,
+        version=1,
+        name="Test CASS",
+        record_count=2,
+        status=ReferenceDatasetStatusEnum.ACTIVE,
+        uploaded_by_user_id=1,
+    )
+    db_session.add(ds)
+    db_session.flush()
+    db_session.add_all(
+        [
+            AddressReference(dataset_id=ds.id, std_address_line_1="600 CONGRESS AVE", std_city="AUSTIN", std_state="TX", zip5="78701", zip4="3228"),
+            AddressReference(dataset_id=ds.id, std_address_line_1="789 PINE RD", std_city="CHICAGO", std_state="IL", zip5="60601", zip4="2204"),
+        ]
+    )
+    db_session.commit()
+
     ops_hdr = _auth(client, "ops@lbg.com")
 
-    # 1. Validate Python, SQL (valid & forbidden), and Java contracts
+    # 1. Validate Python & SQL (valid & forbidden)
     py_ok = client.post(
         "/api/v1/widgets/validate-code",
         headers=ops_hdr,
-        json={"execution_mode": "PYTHON", "code": "def transform(df, settings, csi_flags):\n    return df", "stage_number": 2},
+        json={"execution_mode": "PYTHON", "code": "import polars as pl\ndef transform(df, settings, csi_flags):\n    return df", "stage_number": 2},
     )
     assert py_ok.status_code == 200 and py_ok.json()["valid"] is True
 
@@ -220,29 +241,104 @@ def test_custom_python_sql_java_widget_validation_and_creation(client: TestClien
     )
     assert sql_bad.status_code == 200 and sql_bad.json()["valid"] is False
 
-    java_ok = client.post(
-        "/api/v1/widgets/validate-code",
-        headers=ops_hdr,
-        json={
-            "execution_mode": "JAVA",
-            "code": "public class EligibilityRuleService { public String evaluate() { return \"OK\"; } }",
-            "stage_number": 6,
-        },
-    )
-    assert java_ok.status_code == 200 and java_ok.json()["valid"] is True
-
-    # 2. Create and publish a JAVA widget draft
-    created = client.post(
+    # 2. Create & publish a Python widget (3-arg with import polars) + SQL suppression widget
+    py_w = client.post(
         "/api/v1/widgets",
         headers=ops_hdr,
         json={
-            "key": "java_elig_svc",
-            "name": "Java Eligibility Service",
+            "key": "py_custom_tag",
+            "name": "Python Custom Tag",
             "stage_number": 6,
             "stage_name": "Selection and build",
-            "execution_mode": "JAVA",
-            "custom_code": "public class EligibilityRuleService { public String evaluate() { return \"OK\"; } }",
+            "execution_mode": "PYTHON",
+            "custom_code": (
+                "import polars as pl\n"
+                "def transform(df, settings, csi_flags):\n"
+                "    return df.with_columns(pl.lit('TAG_OK').alias('py_tag'))\n"
+            ),
         },
     )
-    assert created.status_code == 201
-    assert created.json()["execution_mode"] == "JAVA"
+    assert py_w.status_code == 201
+    assert client.post(f"/api/v1/widgets/{py_w.json()['id']}/publish", headers=ops_hdr).status_code == 200
+
+    sql_w = client.post(
+        "/api/v1/widgets",
+        headers=ops_hdr,
+        json={
+            "key": "sql_custom_supp",
+            "name": "SQL Custom Suppressor",
+            "stage_number": 5,
+            "stage_name": "Suppression",
+            "execution_mode": "SQL",
+            "custom_code": "SELECT 'SQL_DROP_1' AS external_customer_id, 'SQL_TEST' AS suppression_type",
+        },
+    )
+    assert sql_w.status_code == 201
+    assert client.post(f"/api/v1/widgets/{sql_w.json()['id']}/publish", headers=ops_hdr).status_code == 200
+
+    # 3. Ensure Partner 1 has an active layout & add both custom widgets into Partner 1's published pipeline
+    layouts = client.get("/api/v1/partners/1/layouts", headers=ops_hdr).json()
+    if not any(lay.get("is_active") for lay in layouts):
+        client.post(
+            "/api/v1/partners/1/layouts",
+            headers=ops_hdr,
+            json={
+                "name": "Standard Layout",
+                "file_format": "csv",
+                "column_map": {
+                    "ID": "external_customer_id",
+                    "FNAME": "first_name",
+                    "LNAME": "last_name",
+                    "ADDR1": "address_line_1",
+                    "CITY": "city",
+                    "ST": "state",
+                    "ZIP": "zip",
+                    "DOB": "dob",
+                },
+            },
+        )
+    pipes = client.get("/api/v1/pipelines?partner_id=1", headers=ops_hdr).json()
+    base_nodes = pipes[0]["nodes_json"]
+    nodes = base_nodes + [
+        {"node_id": "n_py", "widget_key": "py_custom_tag", "enabled": True, "order": 100, "settings_override": {}},
+        {"node_id": "n_sql", "widget_key": "sql_custom_supp", "enabled": True, "order": 101, "settings_override": {}},
+    ]
+    draft = client.post(
+        "/api/v1/pipelines",
+        headers=ops_hdr,
+        json={"partner_id": 1, "name": "With Python + SQL", "nodes_json": nodes},
+    )
+    assert draft.status_code == 201
+    assert client.post(f"/api/v1/pipelines/{draft.json()['id']}/publish", headers=ops_hdr).status_code == 200
+
+    # 4. Stage a 2-row CSV (1 matching SQL suppression ID, 1 clean) and run from intake
+    csv_bytes = (
+        b"ID,FNAME,LNAME,ADDR1,CITY,ST,ZIP,DOB\n"
+        b"SQL_DROP_1,Alice,Smith,600 CONGRESS AVE,AUSTIN,TX,78701,1988-05-12\n"
+        b"KEEP_2,Bob,Jones,789 PINE RD,CHICAGO,IL,60601,1985-04-10\n"
+    )
+    intake = client.post(
+        "/api/v1/intake/check",
+        headers=ops_hdr,
+        data={"partner_id": "1"},
+        files={"file": ("pysql_test.csv", csv_bytes, "text/csv")},
+    )
+    assert intake.status_code == 201
+    run_res = client.post(
+        "/api/v1/runs/from-intake",
+        headers=ops_hdr,
+        data={
+            "intake_check_id": str(intake.json()["id"]),
+            "partner_id": "1",
+            "campaign_code": "PYSQL_E2E",
+            "product_code": "DEFAULT",
+            "received_date": date.today().isoformat(),
+        },
+    )
+    assert run_res.status_code == 201
+    run_id = run_res.json()["id"]
+    detail = client.get(f"/api/v1/runs/{run_id}", headers=ops_hdr).json()
+    assert detail["status"] in {"COMPLETED", "NEEDS_REVIEW"}, f"Run status={detail['status']} comment={detail.get('review_comment')} reason={detail.get('intake_rejection_reason')}"
+    lineage = client.get(f"/api/v1/lineage?run_id={run_id}", headers=ops_hdr).json()
+    reasons = {r.get("reason_code") for r in lineage if isinstance(r, dict) and r.get("reason_code")}
+    assert "CUSTOM_SQL_SUPPRESSION" in reasons, f"Unexpected lineage: {lineage}"
