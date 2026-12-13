@@ -16,7 +16,7 @@ interface WidgetItem {
   inputs_summary: string
   outputs_summary: string
   data_owner: string
-  execution_mode: 'BUILTIN' | 'PYTHON' | 'SQL' | 'JAVA'
+  execution_mode: 'BUILTIN' | 'PYTHON' | 'SQL'
   settings_schema_json: Array<{ key: string; label: string; field_type: string; options?: string[] }>
   default_settings_json: Record<string, unknown>
   custom_code: string | null
@@ -26,7 +26,7 @@ interface WidgetItem {
 }
 
 const MODE_GUIDE: Record<
-  'BUILTIN' | 'PYTHON' | 'SQL' | 'JAVA',
+  'BUILTIN' | 'PYTHON' | 'SQL',
   { title: string; how: string; where: string }
 > = {
   BUILTIN: {
@@ -44,14 +44,9 @@ const MODE_GUIDE: Record<
     how: 'Runs a read-only SELECT/WITH query against Company/Acxiom RDS and joins matched keys into the stage.',
     where: 'Use in Stage 3 (Universe) or Stage 5 (Suppression) to look up CRM cohorts, suppression tables, or exclusions.',
   },
-  JAVA: {
-    title: 'Java JVM Microservice / Spark UDF',
-    how: 'Dispatches batch JSON/Arrow records to an enterprise Spring Boot / JVM rule service or JAR class.',
-    where: 'Use when integrating existing bank Java underwriting, postal, or legacy mainframe-migrated rule JARs.',
-  },
 }
 
-const CODE_TEMPLATES: Record<'PYTHON' | 'SQL' | 'JAVA', { key: string; name: string; stage: string; inputs: string; outputs: string; code: string; schema: string; defaults: string }> = {
+const CODE_TEMPLATES: Record<'PYTHON' | 'SQL', { key: string; name: string; stage: string; inputs: string; outputs: string; code: string; schema: string; defaults: string }> = {
   PYTHON: {
     key: 'custom_python_age_tier',
     name: 'Custom Python Age & Tier Filter',
@@ -71,16 +66,6 @@ const CODE_TEMPLATES: Record<'PYTHON' | 'SQL' | 'JAVA', { key: string; name: str
     code: `SELECT external_customer_id, product_code, suppression_type\nFROM crm_customer_feed\nWHERE is_active = TRUE\n  AND product_code = :product_code`,
     schema: '[\n  {"key": "product_code", "label": "Product Code", "field_type": "text"}\n]',
     defaults: '{\n  "product_code": "TERM_LIFE"\n}',
-  },
-  JAVA: {
-    key: 'custom_java_eligibility_svc',
-    name: 'Java Enterprise Eligibility Service',
-    stage: '6: Selection and build',
-    inputs: 'Scored candidates (Arrow/JSON batch)',
-    outputs: 'JVM eligibility decision & tracking key',
-    code: `package com.lbg.marketflow.rules;\n\npublic class EligibilityRuleService {\n    // Dispatched by MarketFlow Worker via JVM HTTP/Spark UDF\n    public RuleDecision evaluate(ProspectRecord record, Map<String, Object> settings) {\n        double minScore = ((Number) settings.getOrDefault("min_score", 0.45)).doubleValue();\n        boolean ok = record.getPropensityScore() >= minScore;\n        return new RuleDecision(ok, ok ? "APPROVED_JVM" : "BELOW_SCORE_THRESHOLD");\n    }\n}`,
-    schema: '[\n  {"key": "min_score", "label": "Min Propensity Score", "field_type": "number"}\n]',
-    defaults: '{\n  "min_score": 0.45\n}',
   },
 }
 
@@ -110,7 +95,7 @@ export function WidgetsPage() {
   const [inputsSummary, setInputsSummary] = useState('')
   const [outputsSummary, setOutputsSummary] = useState('')
   const [dataOwner, setDataOwner] = useState('MarketFlow Platform')
-  const [execMode, setExecMode] = useState<'BUILTIN' | 'PYTHON' | 'SQL' | 'JAVA'>('BUILTIN')
+  const [execMode, setExecMode] = useState<'BUILTIN' | 'PYTHON' | 'SQL'>('BUILTIN')
   const [customCode, setCustomCode] = useState('')
   const [validationResult, setValidationResult] = useState<{
     valid: boolean
@@ -194,7 +179,7 @@ export function WidgetsPage() {
     }
   }
 
-  function applyTemplate(mode: 'PYTHON' | 'SQL' | 'JAVA') {
+  function applyTemplate(mode: 'PYTHON' | 'SQL') {
     const tpl = CODE_TEMPLATES[mode]
     setExecMode(mode)
     setKey(tpl.key)
@@ -278,14 +263,13 @@ export function WidgetsPage() {
                 label="Execution Mode"
                 value={execMode}
                 onChange={(e) => {
-                  setExecMode(e.target.value as 'BUILTIN' | 'PYTHON' | 'SQL' | 'JAVA')
+                  setExecMode(e.target.value as 'BUILTIN' | 'PYTHON' | 'SQL')
                   setValidationResult(null)
                 }}
               >
                 <option value="BUILTIN">BUILTIN (No-Code Polars)</option>
                 <option value="PYTHON">PYTHON (Polars / Arrow Script)</option>
                 <option value="SQL">SQL (RDS Warehouse Query)</option>
-                <option value="JAVA">JAVA (JVM Microservice / Spark UDF)</option>
               </Select>
             </div>
 
@@ -309,9 +293,6 @@ export function WidgetsPage() {
                   </Button>
                   <Button type="button" size="sm" variant="secondary" onClick={() => applyTemplate('SQL')}>
                     Load SQL Template
-                  </Button>
-                  <Button type="button" size="sm" variant="secondary" onClick={() => applyTemplate('JAVA')}>
-                    Load Java Template
                   </Button>
                 </div>
               </div>
@@ -382,9 +363,7 @@ export function WidgetsPage() {
                   placeholder={
                     execMode === 'PYTHON'
                       ? 'def transform(df, settings, csi_flags):\n    return df'
-                      : execMode === 'SQL'
-                        ? 'SELECT external_customer_id FROM crm_customer_feed WHERE is_active = TRUE'
-                        : 'public class EligibilityRuleService { ... } // or https://jvm-rules.internal/evaluate'
+                      : 'SELECT external_customer_id FROM crm_customer_feed WHERE is_active = TRUE'
                   }
                   value={customCode}
                   onChange={(e) => {

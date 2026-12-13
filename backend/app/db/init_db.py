@@ -91,12 +91,6 @@ def init_db() -> None:
         with engine.begin() as conn:
             if "valid_until" not in excl_cols:
                 conn.execute(text("ALTER TABLE state_product_exclusions ADD COLUMN valid_until DATE"))
-    if engine.dialect.name == "postgresql":
-        try:
-            with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-                conn.execute(text("ALTER TYPE widgetexecutionmodeenum ADD VALUE IF NOT EXISTS 'JAVA'"))
-        except Exception:
-            pass
 
 
 def seed_initial_data() -> None:

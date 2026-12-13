@@ -1,11 +1,13 @@
 import csv
+import inspect
 import io
+import re
 from datetime import date, datetime, timezone
 from typing import Any
 
 import polars as pl
 from fastapi import HTTPException, status
-from sqlalchemy import func
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import get_settings
@@ -891,24 +893,109 @@ def execute_pipeline_for_run(
             .alias("tracking_key")
         )
 
-    # Execute any published custom PYTHON widgets enabled in this partner's flowchart
+    # Execute any published custom PYTHON or SQL widgets enabled in this partner's flowchart
     if active_pipe is not None and enabled_widgets:
         custom_defs = (
             db.query(WidgetDefinition)
             .filter(
                 WidgetDefinition.key.in_(list(enabled_widgets.keys())),
-                WidgetDefinition.execution_mode == WidgetExecutionModeEnum.PYTHON,
+                WidgetDefinition.execution_mode.in_(
+                    [WidgetExecutionModeEnum.PYTHON, WidgetExecutionModeEnum.SQL]
+                ),
                 WidgetDefinition.status == WidgetStatusEnum.PUBLISHED,
                 WidgetDefinition.custom_code.is_not(None),
             )
             .all()
         )
+
+        def _safe_import(name: str, *args: Any, **kwargs: Any) -> Any:
+            if name in {"polars", "re", "math", "datetime"}:
+                return __import__(name, *args, **kwargs)
+            raise ImportError(f"Module '{name}' is not permitted in custom widgets")
+
         for cw in custom_defs:
-            ns: dict[str, Any] = {"pl": pl, "__builtins__": {"len": len, "int": int, "str": str, "float": float, "bool": bool, "min": min, "max": max}}
-            exec(compile(cw.custom_code or "", f"widget_{cw.key}", "exec"), ns)
-            fn = ns.get("transform")
-            if callable(fn):
-                df = fn(df, enabled_widgets.get(cw.key, {}))
+            merged_settings = {**(cw.default_settings_json or {}), **(enabled_widgets.get(cw.key) or {})}
+            if cw.execution_mode == WidgetExecutionModeEnum.PYTHON:
+                ns: dict[str, Any] = {
+                    "pl": pl,
+                    "__builtins__": {
+                        "__import__": _safe_import,
+                        "len": len,
+                        "int": int,
+                        "str": str,
+                        "float": float,
+                        "bool": bool,
+                        "min": min,
+                        "max": max,
+                        "dict": dict,
+                        "list": list,
+                        "set": set,
+                        "tuple": tuple,
+                        "range": range,
+                        "enumerate": enumerate,
+                        "abs": abs,
+                        "round": round,
+                        "isinstance": isinstance,
+                    },
+                }
+                exec(compile(cw.custom_code or "", f"widget_{cw.key}", "exec"), ns)
+                fn = ns.get("transform")
+                if callable(fn):
+                    sig_len = len(inspect.signature(fn).parameters)
+                    df = fn(df, merged_settings, csi_flags) if sig_len >= 3 else fn(df, merged_settings)
+            elif cw.execution_mode == WidgetExecutionModeEnum.SQL:
+                raw_sql = (cw.custom_code or "").strip().rstrip(";")
+                upper_sql = re.sub(r"\s+", " ", raw_sql.upper()).strip()
+                forbidden = ("DROP ", "DELETE ", "TRUNCATE ", "ALTER ", "UPDATE ", "INSERT ", "GRANT ", "REVOKE ")
+                if (upper_sql.startswith("SELECT ") or upper_sql.startswith("WITH ")) and not any(
+                    kw in upper_sql for kw in forbidden
+                ):
+                    sql_params: dict[str, Any] = {
+                        "partner_id": run.partner_id,
+                        "product_code": (run.product_code or "DEFAULT").upper(),
+                        "campaign_code": (run.campaign_code or "").upper(),
+                    }
+                    for k, v in merged_settings.items():
+                        if isinstance(v, (str, int, float, bool)) or v is None:
+                            sql_params[k] = v
+                    rows = db.execute(text(raw_sql), sql_params).mappings().all()
+                    if rows:
+                        first_keys = set(rows[0].keys())
+                        if "external_customer_id" in first_keys and "external_customer_id" in df.columns:
+                            matched_ids = {
+                                str(r["external_customer_id"])
+                                for r in rows
+                                if r.get("external_customer_id") is not None
+                            }
+                            if "suppression_type" in first_keys:
+                                status_col = "final_status" if "final_status" in df.columns else "_status"
+                                reason_col = "_reason_code" if "_reason_code" in df.columns else "reason_code"
+                                if status_col in df.columns and reason_col in df.columns:
+                                    is_hit = (pl.col(status_col) != "REJECTED") & pl.col(
+                                        "external_customer_id"
+                                    ).cast(pl.Utf8).is_in(list(matched_ids))
+                                    df = df.with_columns(
+                                        pl.when(is_hit)
+                                        .then(pl.lit("REJECTED"))
+                                        .otherwise(pl.col(status_col))
+                                        .alias(status_col),
+                                        pl.when(is_hit)
+                                        .then(pl.lit("CUSTOM_SQL_SUPPRESSION"))
+                                        .otherwise(pl.col(reason_col).cast(pl.Utf8))
+                                        .alias(reason_col),
+                                    )
+                            else:
+                                df = df.with_columns(
+                                    pl.col("external_customer_id")
+                                    .cast(pl.Utf8)
+                                    .is_in(list(matched_ids))
+                                    .alias(f"sql_matched_{cw.key}")
+                                )
+                        elif "zip5" in first_keys and "zip5" in df.columns:
+                            matched_zips = {str(r["zip5"]) for r in rows if r.get("zip5") is not None}
+                            df = df.with_columns(
+                                pl.col("zip5").cast(pl.Utf8).is_in(list(matched_zips)).alias(f"sql_matched_{cw.key}")
+                            )
     over_cap = sum(sel_reasons.values())
     _record_step_metric(
         db,

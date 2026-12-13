@@ -155,26 +155,6 @@ def validate_widget_code(
             warnings=warnings,
         )
 
-    if payload.execution_mode == WidgetExecutionModeEnum.JAVA:
-        is_endpoint = code.startswith("http://") or code.startswith("https://")
-        has_class = bool(re.search(r"\bclass\s+[A-Za-z_][A-Za-z0-9_]*", code))
-        if not is_endpoint and not has_class:
-            return WidgetCodeValidateResponse(
-                valid=False,
-                execution_mode=payload.execution_mode,
-                runtime_target="JVM / Spring Boot Microservice or Spark UDF",
-                message="Provide either a Java class definition (`public class ...`) or a JVM microservice endpoint URL (`https://...`).",
-            )
-        if has_class and "apply(" not in code and "evaluate(" not in code:
-            warnings.append("Include an `evaluate(...)` or `apply(...)` method signature (or JVM HTTP endpoint) for worker dispatch.")
-        return WidgetCodeValidateResponse(
-            valid=True,
-            execution_mode=payload.execution_mode,
-            runtime_target="JVM / Spring Boot Microservice or Spark UDF",
-            message="Valid Java widget contract. Dispatches batch Arrow/JSON records to your JVM service or Spark UDF.",
-            warnings=warnings,
-        )
-
     return WidgetCodeValidateResponse(
         valid=True,
         execution_mode=payload.execution_mode,
