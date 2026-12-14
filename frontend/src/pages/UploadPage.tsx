@@ -101,28 +101,6 @@ export function UploadPage() {
   const [jobOnlySupps, setJobOnlySupps] = useState<JobOnlySuppDraft[]>([])
   const [uploading, setUploading] = useState(false)
 
-  // Quick Layout Mapper state (Suggestions + Manual Visual + JSON)
-  const [layoutName, setLayoutName] = useState('Standard Partner CSV')
-  const [detectedHeaders, setDetectedHeaders] = useState<string[]>([])
-  const [suggestedMap, setSuggestedMap] = useState<Record<string, string>>({})
-  const [visualMap, setVisualMap] = useState<Record<string, string>>({})
-  const [colMapJson, setColMapJson] = useState(
-    JSON.stringify(
-      {
-        ID: 'external_customer_id',
-        FNAME: 'first_name',
-        LNAME: 'last_name',
-        ADDR1: 'address_line_1',
-        CITY: 'city',
-        ST: 'state',
-        ZIP: 'zip',
-        DOB: 'dob',
-      },
-      null,
-      2,
-    ),
-  )
-
   useEffect(() => {
     apiRequest<PartnerItem[]>('/api/v1/partners').then((list) => {
       setPartners(list)
@@ -234,7 +212,6 @@ export function UploadPage() {
 
   function selectIntakeFile(picked: { id: number; campaign_code: string | null; detected_headers: string[] }) {
     setSelectedIntakeId(String(picked.id))
-    applyHeadersToMapper(picked.detected_headers || [])
     if (picked.campaign_code) {
       setCampaignCode(picked.campaign_code)
       const matched = campaigns.find((c) => c.campaign_code === picked.campaign_code)
@@ -261,8 +238,6 @@ export function UploadPage() {
           selectIntakeFile(chosen)
         } else {
           setSelectedIntakeId('')
-          setDetectedHeaders([])
-          setSuggestedMap({})
         }
       })
       .catch(() => setReadyFiles([]))
@@ -350,44 +325,6 @@ export function UploadPage() {
     }
   }
 
-  function guessCanonicalField(header: string): string {
-    const h = header.trim().toLowerCase()
-    if (['id', 'cust_id', 'customer_id', 'external_customer_id'].includes(h)) return 'external_customer_id'
-    if (['fname', 'first_name', 'firstname', 'first'].includes(h)) return 'first_name'
-    if (['lname', 'last_name', 'lastname', 'last', 'surname'].includes(h)) return 'last_name'
-    if (['addr1', 'address', 'address_line_1', 'street', 'street_addr', 'addr'].includes(h)) return 'address_line_1'
-    if (['city', 'town'].includes(h)) return 'city'
-    if (['st', 'state', 'state_code'].includes(h)) return 'state'
-    if (['zip', 'zipcode', 'zip5', 'postal_code', 'postal'].includes(h)) return 'zip'
-    if (['dob', 'birth_date', 'birthdate', 'date_of_birth'].includes(h)) return 'dob'
-    return ''
-  }
-
-  function applyHeadersToMapper(headers: string[]) {
-    if (headers.length > 0) {
-      setDetectedHeaders(headers)
-      const nextMap: Record<string, string> = {}
-      for (const hdr of headers) {
-        const guessed = guessCanonicalField(hdr)
-        if (guessed) nextMap[hdr] = guessed
-      }
-      setSuggestedMap(nextMap)
-      apiRequest<{ auto_map: Record<string, string> }>('/api/v1/intake/ai-map', {
-        method: 'POST',
-        body: JSON.stringify({ headers }),
-      })
-        .then((res) => {
-          if (res.auto_map && Object.keys(res.auto_map).length > 0) {
-            setSuggestedMap(res.auto_map)
-          }
-        })
-        .catch(() => {})
-    } else {
-      setDetectedHeaders([])
-      setSuggestedMap({})
-    }
-  }
-
   async function handleBatchLaunch() {
     if (batchSelectedIds.length === 0) {
       notify('error', 'Select at least one staged intake-ready file for parallel execution')
@@ -420,29 +357,6 @@ export function UploadPage() {
       notify('error', err instanceof Error ? err.message : 'Parallel batch launch failed')
     } finally {
       setUploading(false)
-    }
-  }
-
-  async function handleSaveLayout() {
-    if (!partnerId) return
-    try {
-      const parsed = JSON.parse(colMapJson) as Record<string, string>
-      await apiRequest(`/api/v1/partners/${partnerId}/layouts`, {
-        method: 'POST',
-        body: JSON.stringify({
-          name: layoutName,
-          file_format: 'csv',
-          column_map: parsed,
-          mandatory_source_columns: Object.keys(parsed).filter((k) =>
-            ['first_name', 'last_name', 'address_line_1', 'city', 'state', 'zip'].includes(parsed[k]),
-          ),
-        }),
-      })
-      notify('success', 'Saved reusable partner layout map')
-      const updated = await apiRequest<LayoutItem[]>(`/api/v1/partners/${partnerId}/layouts`)
-      setLayouts(updated)
-    } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'Invalid layout JSON')
     }
   }
 
@@ -593,9 +507,9 @@ export function UploadPage() {
       )}
 
       {runMode === 'single' && (
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: 24 }}>
-        <Card title="New Filtering Job">
-          <form onSubmit={handleUpload} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      <form onSubmit={handleUpload} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(400px, 1fr))', gap: 24, alignItems: 'start' }}>
+        <Card title="1. Job Setup: Partner, File &amp; Pipeline">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <Select label="Partner" value={partnerId} onChange={(e) => setPartnerId(e.target.value)} required>
               {partners.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -603,7 +517,7 @@ export function UploadPage() {
                 </option>
               ))}
             </Select>
-            {!layoutsLoading && partnerId && !layouts.some((l) => l.is_active) && (
+            {!layoutsLoading && partnerId && !layouts.some((l) => l.is_active) ? (
               <div
                 style={{
                   padding: '10px 12px',
@@ -612,13 +526,81 @@ export function UploadPage() {
                   backgroundColor: '#fffbeb',
                   color: '#92400e',
                   fontSize: 12,
-                  lineHeight: 1.5,
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 8,
+                  flexWrap: 'wrap',
                 }}
               >
-                <strong>Missing Active Layout:</strong> This partner has no active column layout map yet. Save a layout
-                on the right before running, or intake will fail.
+                <span>
+                  <strong>Missing Active Layout:</strong> Map columns in File Intake before running.
+                </span>
+                <Button type="button" size="sm" variant="secondary" onClick={() => navigate('/intake')}>
+                  Map in File Intake →
+                </Button>
               </div>
+            ) : (
+              partnerId && (
+                <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <span>
+                    Active Layout: <strong>{layouts.find((l) => l.is_active)?.name || 'Default'}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/intake')}
+                    style={{ border: 'none', background: 'transparent', color: 'var(--color-primary)', cursor: 'pointer', fontSize: 12, fontWeight: 600 }}
+                  >
+                    Edit Layout in File Intake →
+                  </button>
+                </div>
+              )
             )}
+
+            {readyFiles.length === 0 ? (
+              <div
+                style={{
+                  padding: 14,
+                  borderRadius: 8,
+                  border: '1px solid var(--color-warning)',
+                  backgroundColor: 'var(--color-warning-bg)',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ fontSize: 12 }}>
+                  No intake-ready files staged for this partner yet. Validate &amp; map a file in <strong>File Intake</strong> first.
+                </div>
+                <Button type="button" size="sm" onClick={() => navigate('/intake')}>
+                  Go to File Intake →
+                </Button>
+              </div>
+            ) : (
+              <Select
+                label="Staged Intake-Ready File *"
+                value={selectedIntakeId}
+                onChange={(e) => {
+                  const picked = readyFiles.find((f) => String(f.id) === e.target.value)
+                  if (picked) {
+                    selectIntakeFile(picked)
+                  } else {
+                    setSelectedIntakeId(e.target.value)
+                  }
+                }}
+                required
+              >
+                {readyFiles.map((rf) => (
+                  <option key={rf.id} value={rf.id}>
+                    #{rf.id} — {rf.file_name} ({rf.row_count_preview.toLocaleString()} rows, {rf.column_count} cols
+                    {rf.campaign_code ? `, ${rf.campaign_code}` : ''})
+                  </option>
+                ))}
+              </Select>
+            )}
+
             <Select
               label="Managed Campaign (Optional — pools mailed records & enforces cap)"
               value={selectedCampaignId}
@@ -640,9 +622,108 @@ export function UploadPage() {
                 </option>
               ))}
             </Select>
-            <Input label="Campaign Code" value={campaignCode} onChange={(e) => setCampaignCode(e.target.value)} required />
-            <Input label="Product Code" value={productCode} onChange={(e) => setProductCode(e.target.value)} required />
-            <Input label="Received Date" type="date" value={receivedDate} onChange={(e) => setReceivedDate(e.target.value)} required />
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: 10 }}>
+              <Input label="Campaign Code" value={campaignCode} onChange={(e) => setCampaignCode(e.target.value)} required />
+              <Input label="Product Code" value={productCode} onChange={(e) => setProductCode(e.target.value)} required />
+              <Input label="Received Date" type="date" value={receivedDate} onChange={(e) => setReceivedDate(e.target.value)} required />
+            </div>
+
+            <div
+              style={{
+                padding: 12,
+                borderRadius: 8,
+                border: '1px solid var(--color-border)',
+                backgroundColor: 'var(--color-bg)',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'flex-end',
+                gap: 12,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ flex: 1, minWidth: 220 }}>
+                <Select
+                  label="Partner Pipeline Flowchart"
+                  value={selectedPipelineId}
+                  onChange={(e) => {
+                    const nextId = e.target.value
+                    setSelectedPipelineId(nextId)
+                    const chosenPipe =
+                      partnerPipelines.find((p) => String(p.id) === nextId) ||
+                      partnerPipelines.find((p) => p.status === 'PUBLISHED') ||
+                      partnerPipelines[0]
+                    if (chosenPipe) applyPipelineDefaults(chosenPipe.nodes_json)
+                  }}
+                >
+                  <option value="">
+                    {(() => {
+                      const pub = partnerPipelines.find((p) => p.status === 'PUBLISHED')
+                      return pub
+                        ? `Auto (Active: ${pub.name} v${pub.version} · ${pub.activeCount} widgets)`
+                        : 'Auto (Default 7-Stage Pipeline)'
+                    })()}
+                  </option>
+                  {partnerPipelines.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      #{p.id} · {p.name} (v{p.version} · {p.status} · {p.activeCount} widgets)
+                    </option>
+                  ))}
+                </Select>
+              </div>
+              <Button type="button" size="sm" variant="secondary" onClick={() => navigate('/pipeline-designer')}>
+                Customize Flowchart
+              </Button>
+            </div>
+
+            {(() => {
+              const effPipe =
+                partnerPipelines.find((p) => String(p.id) === selectedPipelineId) ||
+                partnerPipelines.find((p) => p.status === 'PUBLISHED') ||
+                partnerPipelines[0]
+              if (!effPipe) return null
+              const activeNodes = effPipe.nodes_json.filter((n) => n.enabled)
+              const skippedNodes = effPipe.nodes_json.filter((n) => !n.enabled)
+              return (
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    border: '1px solid #BFDBFE',
+                    backgroundColor: '#EFF6FF',
+                    fontSize: 12,
+                    color: '#1E3A8A',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                  }}
+                >
+                  <div>
+                    <strong>Active Flowchart ({effPipe.name} v{effPipe.version}):</strong>{' '}
+                    {activeNodes.length} enabled step(s)
+                    {skippedNodes.length > 0 && (
+                      <span style={{ color: '#92400E', marginLeft: 6 }}>
+                        · Skipped: {skippedNodes.map((s) => s.widget_key).join(', ')}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 11, color: '#1E40AF' }}>
+                    Pipeline defaults are synced to the right. Any Rule Set or Suppression edits apply <strong>temporarily to this job only</strong>.
+                  </div>
+                </div>
+              )
+            })()}
+
+            <Button type="submit" loading={uploading} disabled={readyFiles.length === 0}>
+              Run MarketFlow Pipeline
+            </Button>
+          </div>
+        </Card>
+
+        <Card title="2. Temporary Job Overrides (Rules &amp; Suppression)">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+            <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
+              Pre-filled from the selected Partner Pipeline. Change these only if you need a one-time override for this job.
+            </div>
             <div
               style={{
                 padding: 12,
@@ -909,240 +990,9 @@ export function UploadPage() {
                 )}
               </div>
             </div>
-            <div
-              style={{
-                padding: 12,
-                borderRadius: 8,
-                border: '1px solid var(--color-border)',
-                backgroundColor: 'var(--color-bg)',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'flex-end',
-                gap: 12,
-                flexWrap: 'wrap',
-              }}
-            >
-              <div style={{ flex: 1, minWidth: 240 }}>
-                <Select
-                  label="Partner Pipeline Flowchart"
-                  value={selectedPipelineId}
-                  onChange={(e) => {
-                    const nextId = e.target.value
-                    setSelectedPipelineId(nextId)
-                    const chosenPipe =
-                      partnerPipelines.find((p) => String(p.id) === nextId) ||
-                      partnerPipelines.find((p) => p.status === 'PUBLISHED') ||
-                      partnerPipelines[0]
-                    if (chosenPipe) applyPipelineDefaults(chosenPipe.nodes_json)
-                  }}
-                >
-                  <option value="">
-                    {(() => {
-                      const pub = partnerPipelines.find((p) => p.status === 'PUBLISHED')
-                      return pub
-                        ? `Auto (Active: ${pub.name} v${pub.version} · ${pub.activeCount} widgets)`
-                        : 'Auto (Default 7-Stage Pipeline)'
-                    })()}
-                  </option>
-                  {partnerPipelines.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      #{p.id} · {p.name} (v{p.version} · {p.status} · {p.activeCount} widgets)
-                    </option>
-                  ))}
-                </Select>
-              </div>
-              <Button type="button" size="sm" variant="secondary" onClick={() => navigate('/pipeline-designer')}>
-                Customize Flowchart
-              </Button>
-            </div>
-
-            {(() => {
-              const effPipe =
-                partnerPipelines.find((p) => String(p.id) === selectedPipelineId) ||
-                partnerPipelines.find((p) => p.status === 'PUBLISHED') ||
-                partnerPipelines[0]
-              if (!effPipe) return null
-              const activeNodes = effPipe.nodes_json.filter((n) => n.enabled)
-              const skippedNodes = effPipe.nodes_json.filter((n) => !n.enabled)
-              return (
-                <div
-                  style={{
-                    padding: '10px 12px',
-                    borderRadius: 8,
-                    border: '1px solid #BFDBFE',
-                    backgroundColor: '#EFF6FF',
-                    fontSize: 12,
-                    color: '#1E3A8A',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 4,
-                  }}
-                >
-                  <div>
-                    <strong>Active Flowchart ({effPipe.name} v{effPipe.version}):</strong>{' '}
-                    {activeNodes.length} enabled step(s)
-                    {skippedNodes.length > 0 && (
-                      <span style={{ color: '#92400E', marginLeft: 6 }}>
-                        · Skipped: {skippedNodes.map((s) => s.widget_key).join(', ')}
-                      </span>
-                    )}
-                  </div>
-                  <div style={{ fontSize: 11, color: '#1E40AF' }}>
-                    Pipeline defaults are synced below. Any Rule Set, Suppression, or Layout edits you make here apply <strong>temporarily to this job only</strong> (your saved Partner Pipeline remains unchanged).
-                  </div>
-                </div>
-              )
-            })()}
-
-            {readyFiles.length === 0 ? (
-              <div
-                style={{
-                  padding: 14,
-                  borderRadius: 8,
-                  border: '1px solid var(--color-warning)',
-                  backgroundColor: 'var(--color-warning-bg)',
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  alignItems: 'center',
-                  gap: 12,
-                  flexWrap: 'wrap',
-                }}
-              >
-                <div style={{ fontSize: 12 }}>
-                  No intake-ready files staged for this partner/campaign yet. Validate a file in <strong>File Intake</strong> first.
-                </div>
-                <Button type="button" size="sm" onClick={() => navigate('/intake')}>
-                  Go to File Intake →
-                </Button>
-              </div>
-            ) : (
-              <Select
-                label="Staged Intake-Ready File *"
-                value={selectedIntakeId}
-                onChange={(e) => {
-                  const picked = readyFiles.find((f) => String(f.id) === e.target.value)
-                  if (picked) {
-                    selectIntakeFile(picked)
-                  } else {
-                    setSelectedIntakeId(e.target.value)
-                    applyHeadersToMapper([])
-                  }
-                }}
-                required
-              >
-                {readyFiles.map((rf) => (
-                  <option key={rf.id} value={rf.id}>
-                    #{rf.id} — {rf.file_name} ({rf.row_count_preview.toLocaleString()} rows, {rf.column_count} cols
-                    {rf.campaign_code ? `, ${rf.campaign_code}` : ''})
-                  </option>
-                ))}
-              </Select>
-            )}
-
-            <Button type="submit" loading={uploading} disabled={readyFiles.length === 0}>
-              Run MarketFlow Pipeline
-            </Button>
-          </form>
-        </Card>
-
-        <Card title="Partner Layout Map (Reusable)">
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            <div style={{ fontSize: 13, color: 'var(--color-text-secondary)' }}>
-              Active layout:{' '}
-              <strong>{layouts.find((l) => l.is_active)?.name || 'None configured yet'}</strong>
-            </div>
-            <Input label="Layout Name" value={layoutName} onChange={(e) => setLayoutName(e.target.value)} />
-            {detectedHeaders.length > 0 && (
-              <div
-                style={{
-                  padding: 12,
-                  borderRadius: 8,
-                  border: '1px solid var(--color-border)',
-                  backgroundColor: 'var(--color-bg)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <div style={{ fontSize: 12, fontWeight: 600 }}>
-                    Auto-Map Suggestions ({Object.keys(suggestedMap).length}/{detectedHeaders.length} detected)
-                  </div>
-                  <div style={{ display: 'flex', gap: 6 }}>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      onClick={() => {
-                        setVisualMap(suggestedMap)
-                        setColMapJson(JSON.stringify(suggestedMap, null, 2))
-                        notify('success', 'Applied auto-map suggestions to layout JSON')
-                      }}
-                    >
-                      Auto-Map Suggested
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="secondary"
-                      onClick={() => {
-                        setVisualMap({})
-                      }}
-                    >
-                      Manual Config
-                    </Button>
-                  </div>
-                </div>
-                {detectedHeaders.map((hdr) => (
-                  <div key={hdr} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8, alignItems: 'center' }}>
-                    <div>
-                      <span style={{ fontSize: 12, fontFamily: 'monospace' }}>{hdr}</span>
-                      {suggestedMap[hdr] && (
-                        <div style={{ fontSize: 11, color: 'var(--color-primary)' }}>
-                          Suggested: {suggestedMap[hdr]}
-                        </div>
-                      )}
-                    </div>
-                    <select
-                      className="mf-select"
-                      value={visualMap[hdr] || ''}
-                      onChange={(e) => {
-                        const val = e.target.value
-                        const updated = { ...visualMap }
-                        if (val) updated[hdr] = val
-                        else delete updated[hdr]
-                        setVisualMap(updated)
-                        setColMapJson(JSON.stringify(updated, null, 2))
-                      }}
-                    >
-                      <option value="">(Ignore)</option>
-                      <option value="external_customer_id">external_customer_id</option>
-                      <option value="first_name">first_name</option>
-                      <option value="last_name">last_name</option>
-                      <option value="address_line_1">address_line_1</option>
-                      <option value="city">city</option>
-                      <option value="state">state</option>
-                      <option value="zip">zip</option>
-                      <option value="dob">dob</option>
-                    </select>
-                  </div>
-                ))}
-              </div>
-            )}
-            <div className="mf-field">
-              <label className="mf-label">Column Mapping JSON (source_column → standard_field)</label>
-              <textarea
-                className="mf-textarea"
-                rows={9}
-                style={{ fontFamily: 'monospace', fontSize: 12 }}
-                value={colMapJson}
-                onChange={(e) => setColMapJson(e.target.value)}
-              />
-            </div>
-            <Button variant="secondary" type="button" onClick={handleSaveLayout}>
-              Save New Layout Version
-            </Button>
           </div>
         </Card>
-      </div>
+      </form>
       )}
     </div>
   )
