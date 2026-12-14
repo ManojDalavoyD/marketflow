@@ -342,3 +342,110 @@ def test_custom_python_and_sql_widgets_execute_in_pipeline(client: TestClient, d
     lineage = client.get(f"/api/v1/lineage?run_id={run_id}", headers=ops_hdr).json()
     reasons = {r.get("reason_code") for r in lineage if isinstance(r, dict) and r.get("reason_code")}
     assert "CUSTOM_SQL_SUPPRESSION" in reasons, f"Unexpected lineage: {lineage}"
+
+
+def test_stage_aware_custom_python_widget_updates_stage_metrics_and_pipeline_selection(
+    client: TestClient,
+) -> None:
+    from datetime import date
+
+    ops_hdr = _auth(client, "ops@lbg.com")
+
+    layouts = client.get("/api/v1/partners/1/layouts", headers=ops_hdr).json()
+    if not any(lay.get("is_active") for lay in layouts):
+        client.post(
+            "/api/v1/partners/1/layouts",
+            headers=ops_hdr,
+            json={
+                "name": "Standard Layout",
+                "file_format": "csv",
+                "column_map": {
+                    "ID": "external_customer_id",
+                    "FNAME": "first_name",
+                    "LNAME": "last_name",
+                    "ADDR1": "address_line_1",
+                    "CITY": "city",
+                    "ST": "state",
+                    "ZIP": "zip",
+                    "DOB": "dob",
+                },
+                "mandatory_source_columns": ["FNAME", "LNAME", "ADDR1", "CITY", "ST", "ZIP"],
+            },
+        )
+
+    py_code = (
+        "import polars as pl\n"
+        "def transform(df, settings, csi_flags):\n"
+        "    bad = (pl.col('_status') == 'ACTIVE') & (pl.col('external_customer_id') == 'STAGE2_DROP')\n"
+        "    return df.with_columns(\n"
+        "        pl.when(bad).then(pl.lit('REJECTED')).otherwise(pl.col('_status')).alias('_status'),\n"
+        "        pl.when(bad).then(pl.lit('CUSTOM_STAGE2_BLOCK')).otherwise(pl.col('_reason_code')).alias('_reason_code'),\n"
+        "    )\n"
+    )
+    w_res = client.post(
+        "/api/v1/widgets",
+        headers=ops_hdr,
+        json={
+            "key": "custom_stage2_py",
+            "name": "Stage 2 Custom Gate",
+            "stage_number": 2,
+            "stage_name": "Validation",
+            "execution_mode": "PYTHON",
+            "custom_code": py_code,
+        },
+    )
+    assert w_res.status_code == 201
+    assert client.post(f"/api/v1/widgets/{w_res.json()['id']}/publish", headers=ops_hdr).status_code == 200
+
+    pipes = client.get("/api/v1/pipelines?partner_id=1", headers=ops_hdr).json()
+    base_nodes = pipes[0]["nodes_json"]
+    pipe = client.post(
+        "/api/v1/pipelines",
+        headers=ops_hdr,
+        json={
+            "partner_id": 1,
+            "name": "Stage 2 Custom Pipeline",
+            "nodes_json": base_nodes + [
+                {"node_id": "n_stage2", "widget_key": "custom_stage2_py", "stage_number": 2, "enabled": True, "order": 100, "settings_override": {}},
+            ],
+        },
+    )
+    assert pipe.status_code == 201
+    pipe_id = pipe.json()["id"]
+
+    csv_bytes = (
+        b"ID,FNAME,LNAME,ADDR1,CITY,ST,ZIP,DOB\n"
+        b"STAGE2_DROP,Alice,Smith,600 CONGRESS AVE,AUSTIN,TX,78701,1988-05-12\n"
+        b"KEEP_1,Bob,Jones,789 PINE RD,CHICAGO,IL,60601,1985-04-10\n"
+        b"KEEP_2,Carol,White,789 PINE RD,AUSTIN,TX,78701,1984-03-11\n"
+        b"KEEP_3,Dan,Green,789 PINE RD,DALLAS,TX,75201,1982-02-14\n"
+        b"KEEP_4,Eva,Black,789 PINE RD,DENVER,CO,80202,1981-01-19\n"
+        b"KEEP_5,Frank,Hall,789 PINE RD,BOSTON,MA,02108,1980-06-22\n"
+        b"KEEP_6,Grace,Lee,789 PINE RD,SEATTLE,WA,98101,1986-07-08\n"
+        b"KEEP_7,Henry,King,789 PINE RD,ATLANTA,GA,30303,1983-08-15\n"
+        b"KEEP_8,Iris,Scott,789 PINE RD,COLUMBUS,OH,43215,1987-09-25\n"
+        b"KEEP_9,Jack,Adams,789 PINE RD,NASHVILLE,TN,37219,1989-10-30\n"
+        b"KEEP_10,Kate,Baker,789 PINE RD,CHARLOTTE,NC,28202,1990-11-05\n"
+        b"KEEP_11,Liam,Clark,789 PINE RD,PORTLAND,OR,97204,1991-12-12\n"
+        b"KEEP_12,Mia,Davis,789 PINE RD,RICHMOND,VA,23219,1992-04-18\n"
+        b"KEEP_13,Noah,Evans,789 PINE RD,BALTIMORE,MD,21201,1985-05-20\n"
+        b"KEEP_14,Olivia,Ford,789 PINE RD,MINNEAPOLIS,MN,55401,1984-06-25\n"
+    )
+    run_res = client.post(
+        "/api/v1/runs/upload",
+        headers=ops_hdr,
+        data={
+            "partner_id": "1",
+            "campaign_code": "STAGE2_TEST",
+            "product_code": "DEFAULT",
+            "received_date": date.today().isoformat(),
+            "pipeline_id": str(pipe_id),
+        },
+        files={"file": ("stage2_custom.csv", csv_bytes, "text/csv")},
+    )
+    assert run_res.status_code == 201
+    detail = client.get(f"/api/v1/runs/{run_res.json()['id']}", headers=ops_hdr).json()
+    val_step = next(m for m in detail["step_metrics"] if m["step_name"] == "validation")
+    assert val_step["rejected_count"] >= 1
+    assert val_step["reason_counts"].get("CUSTOM_STAGE2_BLOCK") == 1
+

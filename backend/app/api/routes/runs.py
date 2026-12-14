@@ -47,6 +47,7 @@ async def upload_and_run(
     suppress_existing_customers: bool = Form(True),
     suppress_prior_responders: bool = Form(True),
     rule_set_id: int | None = Form(default=None),
+    pipeline_id: int | None = Form(default=None),
     job_rule_set_json: str | None = Form(default=None),
     job_suppression_list_id: int | None = Form(default=None),
     job_suppression_list_ids_json: str | None = Form(default=None),
@@ -222,6 +223,7 @@ async def upload_and_run(
         suppress_existing_customers=suppress_existing_customers,
         suppress_prior_responders=suppress_prior_responders,
         rule_set_id=resolved_rule_set_id,
+        pipeline_id=pipeline_id,
         job_suppression_list_id=resolved_supp_id,
         job_suppression_list_ids=extra_supp_ids,
     )
@@ -239,6 +241,7 @@ def run_from_staged_intake(
     suppress_existing_customers: bool = Form(True),
     suppress_prior_responders: bool = Form(True),
     rule_set_id: int | None = Form(default=None),
+    pipeline_id: int | None = Form(default=None),
     job_rule_set_json: str | None = Form(default=None),
     job_suppression_list_ids_json: str | None = Form(default=None),
     run_async: bool = Form(default=True),
@@ -328,6 +331,7 @@ def run_from_staged_intake(
         suppress_existing_customers=suppress_existing_customers,
         suppress_prior_responders=suppress_prior_responders,
         rule_set_id=resolved_rule_set_id,
+        pipeline_id=pipeline_id,
         job_suppression_list_ids=extra_supp_ids,
     )
     bind_url = str(getattr(db.bind, "url", ""))
