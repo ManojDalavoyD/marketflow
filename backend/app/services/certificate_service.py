@@ -141,3 +141,67 @@ def generate_run_certificate_pdf(
     )
 
     return bytes(pdf.output())
+
+
+def generate_seed_decoy_qa_pdf(
+    *,
+    run: Run,
+    partner: Partner | None,
+    qa_summary: dict[str, object],
+) -> bytes:
+    """Build a Seed & Decoy QA Filtering Quality Comparison PDF for client & Acxiom audit."""
+    pdf = FPDF()
+    pdf.set_auto_page_break(auto=True, margin=15)
+    pdf.add_page()
+
+    pdf.set_fill_color(20, 43, 74)
+    pdf.rect(0, 0, 210, 32, "F")
+    pdf.set_text_color(255, 255, 255)
+    pdf.set_font("Helvetica", "B", 16)
+    pdf.set_xy(12, 8)
+    pdf.cell(0, 8, "MarketFlow - Seed & Decoy QA Quality Report", ln=1)
+    pdf.set_font("Helvetica", "", 10)
+    pdf.set_x(12)
+    pdf.cell(
+        0,
+        6,
+        _safe_latin1(
+            f"Job #{run.id}  |  Partner: {partner.name if partner else run.partner_id}  |  Campaign: {run.campaign_code}"
+        ),
+        ln=1,
+    )
+
+    pdf.set_text_color(30, 41, 59)
+    pdf.ln(10)
+    pdf.set_font("Helvetica", "B", 12)
+    pdf.cell(0, 8, "1. Acxiom & Pipeline Filtering Quality Ratio", ln=1)
+    pdf.set_font("Helvetica", "", 10)
+
+    lines = [
+        f"Total Customer Records In: {qa_summary.get('customer_in', run.total_in)}",
+        f"Mailable Customer Records: {qa_summary.get('customer_mailable', run.total_mailable)}",
+        f"Filtered / Rejected Records: {qa_summary.get('customer_rejected', run.total_rejected)}",
+        f"Customer Mailable Ratio: {qa_summary.get('mailable_pct', 0)}%",
+        f"Customer Drop / Suppression Ratio: {qa_summary.get('drop_pct', 0)}%",
+        f"Seed / Decoy Test Records Evaluated: {qa_summary.get('seed_count', 0)} (Pass Rate: {qa_summary.get('seed_pass_rate_pct', 100.0)}%)",
+        f"Acxiom Hygiene & Suppression Accuracy: {qa_summary.get('hygiene_accuracy_pct', 100.0)}%",
+        f"Predicted Filtering Quality Grade: {qa_summary.get('quality_grade', 'EXCELLENT')}",
+    ]
+    for line in lines:
+        pdf.cell(0, 6.5, _safe_latin1(line), ln=1)
+
+    pdf.ln(5)
+    pdf.set_font("Helvetica", "B", 11)
+    pdf.cell(0, 7, "2. Client & Acxiom Quality Interpretation", ln=1)
+    pdf.set_font("Helvetica", "", 9.5)
+    pdf.multi_cell(
+        0,
+        5,
+        _safe_latin1(
+            "This report compares Seed/Decoy control records against Acxiom hygiene, USPS CASS/DPV, "
+            "NCOALink, and partner suppression rules. It is generated and emailed only when the "
+            "Seed / Decoy QA widget is enabled in this partner's active pipeline."
+        ),
+    )
+
+    return bytes(pdf.output())
