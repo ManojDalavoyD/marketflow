@@ -18,6 +18,7 @@ class Partner(Base):
     s3_landing_prefix: Mapped[str] = mapped_column(String(255), nullable=False)
     sftp_folder: Mapped[str | None] = mapped_column(String(255), nullable=True)
     delivery_schedule_cron: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    default_pipeline_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

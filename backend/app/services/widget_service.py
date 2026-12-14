@@ -616,11 +616,35 @@ def seed_widgets_and_pipelines(db: Session) -> None:
 
 
 def get_effective_pipeline_for_partner(db: Session, partner_id: int) -> PartnerPipeline | None:
-    """Return the latest PUBLISHED pipeline for a partner, or None."""
-    return (
+    """Return the bank's explicitly selected default PUBLISHED pipeline, or latest PUBLISHED pipeline."""
+    partner = db.query(Partner).filter(Partner.id == partner_id).first()
+    if partner is not None and getattr(partner, "default_pipeline_id", None):
+        preferred = (
+            db.query(PartnerPipeline)
+            .filter(
+                PartnerPipeline.id == partner.default_pipeline_id,
+                PartnerPipeline.status == WidgetStatusEnum.PUBLISHED,
+                (PartnerPipeline.partner_id == partner_id) | (PartnerPipeline.partner_id.is_(None)),
+            )
+            .first()
+        )
+        if preferred is not None:
+            return preferred
+    partner_pipe = (
         db.query(PartnerPipeline)
         .filter(
             PartnerPipeline.partner_id == partner_id,
+            PartnerPipeline.status == WidgetStatusEnum.PUBLISHED,
+        )
+        .order_by(PartnerPipeline.version.desc(), PartnerPipeline.id.desc())
+        .first()
+    )
+    if partner_pipe is not None:
+        return partner_pipe
+    return (
+        db.query(PartnerPipeline)
+        .filter(
+            PartnerPipeline.partner_id.is_(None),
             PartnerPipeline.status == WidgetStatusEnum.PUBLISHED,
         )
         .order_by(PartnerPipeline.version.desc(), PartnerPipeline.id.desc())

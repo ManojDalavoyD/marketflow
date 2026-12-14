@@ -1,18 +1,30 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { CloudDownload, GitBranch, Play, RefreshCw, Trash2, UploadCloud } from 'lucide-react'
+import { CheckCircle2, CloudDownload, GitBranch, Play, RefreshCw, Trash2, UploadCloud } from 'lucide-react'
 import { apiRequest } from '../api/client'
 import { Button, Card, StatusBadge, useToast } from '../components/ui'
 import { useAuth } from '../context/AuthContext'
 import { isWriteRole } from '../config/rbac'
 
+interface AvailablePipelineOption {
+  id: number
+  name: string
+  version: number
+  status: string
+  active_steps_count: number
+  is_global: boolean
+  is_default: boolean
+}
+
 interface BankHubItem {
   partner_id: number
   code: string
   name: string
+  default_pipeline_id: number | null
   s3_landing_bucket: string
   s3_landing_prefix: string
   delivery_schedule_cron: string | null
+  available_pipelines: AvailablePipelineOption[]
   active_pipeline: {
     id: number
     name: string
@@ -61,6 +73,8 @@ export function BankPipelinesPage() {
   const [data, setData] = useState<BankHubResponse | null>(null)
   const [loading, setLoading] = useState(true)
   const [pollingId, setPollingId] = useState<number | null>(null)
+  const [savingDefaultId, setSavingDefaultId] = useState<number | null>(null)
+  const [selectedPipeByBank, setSelectedPipeByBank] = useState<Record<number, string>>({})
   const [cleaning, setCleaning] = useState(false)
 
   async function loadHub() {
@@ -68,6 +82,11 @@ export function BankPipelinesPage() {
     try {
       const res = await apiRequest<BankHubResponse>('/partners/pipeline-hub')
       setData(res)
+      const initial: Record<number, string> = {}
+      for (const b of res.banks) {
+        if (b.active_pipeline) initial[b.partner_id] = String(b.active_pipeline.id)
+      }
+      setSelectedPipeByBank(initial)
     } catch (err) {
       notify('error', (err as Error).message)
     } finally {
@@ -78,6 +97,27 @@ export function BankPipelinesPage() {
   useEffect(() => {
     void loadHub()
   }, [])
+
+  async function handleSetActiveDefault(bank: BankHubItem) {
+    const chosenId = Number(selectedPipeByBank[bank.partner_id] || bank.active_pipeline?.id || 0)
+    if (!chosenId) return
+    setSavingDefaultId(bank.partner_id)
+    try {
+      const res = await apiRequest<{ pipeline_name: string; version: number }>(
+        `/partners/${bank.partner_id}/active-pipeline`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ pipeline_id: chosenId }),
+        },
+      )
+      notify('success', `${bank.code}: Active default pipeline set to ${res.pipeline_name} (v${res.version})`)
+      await loadHub()
+    } catch (err) {
+      notify('error', (err as Error).message)
+    } finally {
+      setSavingDefaultId(null)
+    }
+  }
 
   async function handleS3AutoRun(bank: BankHubItem) {
     setPollingId(bank.partner_id)
@@ -123,10 +163,10 @@ export function BankPipelinesPage() {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12 }}>
         <div>
           <h1 style={{ fontSize: 22, fontWeight: 700, color: 'var(--color-navy)', margin: 0 }}>
-            Bank &amp; Active S3 Pipelines
+            Bank Active Pipelines &amp; Auto-Run
           </h1>
           <p style={{ fontSize: 13, color: 'var(--color-text-secondary)', marginTop: 4 }}>
-            Live RDS mapping of each Partner Bank&apos;s published pipeline, active layout, campaign, S3 inbox auto-run, and direct job launch.
+            Choose each Partner Bank&apos;s active default pipeline in RDS — used automatically for Direct Jobs (when no pipeline is overridden) and S3 Auto-Intake.
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -141,25 +181,24 @@ export function BankPipelinesPage() {
         </div>
       </div>
 
-      <Card title="How S3 Auto-Run & Direct Run Use Each Bank's Active RDS Pipeline">
+      <Card title="How Default Bank Pipelines Work (Direct Run & S3 Auto-Intake)">
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12, fontSize: 12 }}>
           <div>
-            <strong>S3 Auto-Intake (SQS + 60s Beat)</strong>
+            <strong>1. Active Default Pipeline (RDS)</strong>
             <div style={{ color: 'var(--color-text-secondary)', marginTop: 2 }}>
-              Files dropped into a bank&apos;s <code>s3_landing_prefix</code> automatically resolve its active <strong>PUBLISHED</strong>{' '}
-              <code>PartnerPipeline</code> and active <code>Campaign</code> from RDS, guard against SHA-256 duplicates, and execute.
+              Select any pipeline below and click <strong>Set Active</strong>. It becomes the bank&apos;s default in RDS (<code>partners.default_pipeline_id</code>).
             </div>
           </div>
           <div>
-            <strong>Direct Run (UI / Staged Intake)</strong>
+            <strong>2. Direct Run (No Pipeline Configured)</strong>
             <div style={{ color: 'var(--color-text-secondary)', marginTop: 2 }}>
-              Click <strong>Direct Run →</strong> to launch a job immediately via <strong>New Job</strong> with the bank&apos;s active pipeline pre-selected.
+              When launching a job in <strong>New Job</strong> without selecting a custom pipeline, MarketFlow automatically runs this bank&apos;s Active Default Pipeline.
             </div>
           </div>
           <div>
-            <strong>Auto-Cleanup (Hourly Beat + Manual)</strong>
+            <strong>3. S3 Auto-Intake (SQS + 60s Beat)</strong>
             <div style={{ color: 'var(--color-text-secondary)', marginTop: 2 }}>
-              Expired staged intake files and campaigns past <code>end_date + 7d</code> are automatically deleted from RDS while preserving historical Run audit logs.
+              Files dropped into a bank&apos;s S3 landing prefix also automatically execute that same Active Default Pipeline and active Campaign from RDS.
             </div>
           </div>
         </div>
@@ -203,6 +242,50 @@ export function BankPipelinesPage() {
                   <div style={{ fontWeight: 600 }}>
                     {bank.staged_ready_count} ready · {bank.total_runs} runs
                   </div>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  padding: '8px 10px',
+                  borderRadius: 6,
+                  backgroundColor: '#F8FAFC',
+                  border: '1px solid var(--color-border)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-navy)' }}>
+                  Active Default Pipeline (Direct Run &amp; S3 Auto-Run)
+                </div>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <select
+                    className="mf-select"
+                    style={{ flex: 1, fontSize: 12 }}
+                    value={selectedPipeByBank[bank.partner_id] || ''}
+                    disabled={!canWrite}
+                    onChange={(e) =>
+                      setSelectedPipeByBank((prev) => ({ ...prev, [bank.partner_id]: e.target.value }))
+                    }
+                  >
+                    {(bank.available_pipelines || []).map((ap) => (
+                      <option key={ap.id} value={ap.id}>
+                        {ap.name} (v{ap.version} · {ap.active_steps_count} steps · {ap.status})
+                        {ap.is_default ? ' ★ ACTIVE' : ''}
+                      </option>
+                    ))}
+                  </select>
+                  {canWrite && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      loading={savingDefaultId === bank.partner_id}
+                      onClick={() => handleSetActiveDefault(bank)}
+                    >
+                      <CheckCircle2 size={13} /> Set Active
+                    </Button>
+                  )}
                 </div>
               </div>
 
