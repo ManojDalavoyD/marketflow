@@ -441,6 +441,8 @@ def _persist_outputs_and_lineage(
                 propensity_score=r.get("propensity_score"),
                 decile=r.get("decile"),
                 key_code=r.get("key_code"),
+                offer_code=r.get("offer_code"),
+                spoken_key=r.get("spoken_key"),
             )
             for r in mail_df.iter_rows(named=True)
         ]
@@ -1282,15 +1284,20 @@ def execute_pipeline_for_run(
                 # Tag seed metadata in run summary / tracking
                 df = df.with_columns(pl.lit(len(seeds)).alias("qa_seed_count"))
 
+    camp_spoken_prefix = (
+        (campaign.spoken_key or f"SPK_{campaign.campaign_code}"[:64])
+        if campaign is not None
+        else f"SPK_{run.campaign_code.upper().strip()}"[:64]
+    )
     if _widget_on("spoken_key"):
         sk_cfg = enabled_widgets.get("spoken_key", {})
-        prefix = str(sk_cfg.get("key_prefix") or "MF").upper()
+        prefix = camp_spoken_prefix if campaign is not None else str(sk_cfg.get("key_prefix") or camp_spoken_prefix).upper()
         pad = int(sk_cfg.get("zero_pad") or 6)
         sk_expr = (
             pl.when(pl.col("final_status") == "MAILABLE")
             .then(
                 pl.format(
-                    f"{prefix}-{{}}",
+                    f"{prefix}-{run.id}-{{}}",
                     pl.col("source_row_id").cast(pl.Utf8).str.zfill(pad),
                 )
             )
@@ -1299,6 +1306,13 @@ def execute_pipeline_for_run(
         df = df.with_columns(
             sk_expr.alias("tracking_key"),
             sk_expr.alias("spoken_key"),
+        )
+    else:
+        df = df.with_columns(
+            pl.when(pl.col("final_status") == "MAILABLE")
+            .then(pl.lit(camp_spoken_prefix))
+            .otherwise(pl.lit(None, dtype=pl.Utf8))
+            .alias("spoken_key")
         )
 
     # Execute Stage-7 custom PYTHON or SQL widgets enabled in this partner's flowchart
