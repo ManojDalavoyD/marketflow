@@ -876,6 +876,24 @@ def execute_pipeline_for_run(
                 w_set = enabled_widgets["address_hygiene"]
                 if "reject_missing_unit" in w_set and "reject_missing_unit" not in postal_cfg:
                     postal_cfg["reject_missing_unit"] = bool(w_set["reject_missing_unit"])
+                if "require_dpv_confirmed" in w_set and "require_dpv_confirmed" not in postal_cfg:
+                    postal_cfg["require_dpv_confirmed"] = bool(w_set["require_dpv_confirmed"])
+                if (
+                    "cass_stop_pct" in w_set
+                    and w_set["cass_stop_pct"] is not None
+                    and not any(getattr(t, "step_name", None) == "postal_cass" for t in tolerances)
+                ):
+                    from types import SimpleNamespace
+
+                    stop_cass = float(w_set["cass_stop_pct"])
+                    tolerances = list(tolerances) + [
+                        SimpleNamespace(
+                            step_name="postal_cass",
+                            metric_name="rejected_pct",
+                            warn_pct=max(0.0, stop_cass * 0.7),
+                            stop_pct=stop_cass,
+                        )
+                    ]
             df, cass_reasons, std_changed = step_standardise_and_cass(df, addr_ref_df, postal_cfg)
         else:
             cass_reasons, std_changed = {}, 0
@@ -907,8 +925,14 @@ def execute_pipeline_for_run(
         if _widget_on("post_hygiene_audit"):
             movers_ref_df = _load_active_movers_ref_df(db)
             ncoa_cfg = dict(cfg.get("postal", {}))
-            if "ncoa_move_window_months" not in ncoa_cfg and csi_flags.get("NCOA_WINDOW_MONTHS"):
-                ncoa_cfg["ncoa_move_window_months"] = int(csi_flags["NCOA_WINDOW_MONTHS"])
+            w_ncoa = enabled_widgets.get("post_hygiene_audit", {})
+            if "ncoa_move_window_months" not in ncoa_cfg:
+                if w_ncoa.get("ncoa_window_months") is not None:
+                    ncoa_cfg["ncoa_move_window_months"] = int(w_ncoa["ncoa_window_months"])
+                elif csi_flags.get("NCOA_WINDOW_MONTHS"):
+                    ncoa_cfg["ncoa_move_window_months"] = int(csi_flags["NCOA_WINDOW_MONTHS"])
+            if "apply_family_moves" in w_ncoa and "apply_family_moves" not in ncoa_cfg:
+                ncoa_cfg["apply_family_moves"] = bool(w_ncoa["apply_family_moves"])
             df, ncoa_reasons, moved_cnt = step_ncoa(df, movers_ref_df, ncoa_cfg)
         else:
             ncoa_reasons, moved_cnt = {}, 0
@@ -943,6 +967,22 @@ def execute_pipeline_for_run(
             dedupe_level = dedupe_cfg.get("level", "household" if w_dedupe.get("household_mode", True) else "individual")
             match_key_preset = dedupe_cfg.get("match_key_preset", w_dedupe.get("match_key_preset", "strict"))
             survivorship = dedupe_cfg.get("survivorship", w_dedupe.get("survivorship", "most_recent_then_most_complete"))
+            if (
+                "dedupe_stop_pct" in w_dedupe
+                and w_dedupe["dedupe_stop_pct"] is not None
+                and not any(getattr(t, "step_name", None) == "deduplication" for t in tolerances)
+            ):
+                from types import SimpleNamespace
+
+                stop_ded = float(w_dedupe["dedupe_stop_pct"])
+                tolerances = list(tolerances) + [
+                    SimpleNamespace(
+                        step_name="deduplication",
+                        metric_name="rejected_pct",
+                        warn_pct=max(0.0, stop_ded * 0.7),
+                        stop_pct=stop_ded,
+                    )
+                ]
             df, dedupe_reasons = step_deduplicate(
                 df,
                 level=dedupe_level,
@@ -1068,6 +1108,16 @@ def execute_pipeline_for_run(
         w_sel = enabled_widgets.get("selection", {})
         if sel_cfg.get("max_mail_quantity") is None and w_sel.get("max_mail_quantity") is not None:
             sel_cfg["max_mail_quantity"] = int(w_sel["max_mail_quantity"])
+        if w_sel.get("selection_method") and not sel_cfg.get("selection_method"):
+            sel_cfg["selection_method"] = w_sel["selection_method"]
+        if w_sel.get("min_propensity_score") is not None and not sel_cfg.get("min_propensity_score"):
+            sel_cfg["min_propensity_score"] = float(w_sel["min_propensity_score"])
+        weights = dict(sel_cfg.get("scoring_weights", {}))
+        for wk, sk in (("w_dpv", "dpv_confirmed"), ("w_age", "age_prime"), ("w_ncoa", "ncoa_stable")):
+            if w_sel.get(wk) is not None and sk not in weights:
+                weights[sk] = float(w_sel[wk])
+        if weights:
+            sel_cfg["scoring_weights"] = weights
     if campaign is not None:
         if campaign.target_mail_volume is not None:
             already_mailed = (
