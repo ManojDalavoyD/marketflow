@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom'
 import { Download } from 'lucide-react'
 import { apiRequest, downloadFile } from '../api/client'
 import { Button, Card, EmptyState, Modal, StatCard, StatusBadge, useToast } from '../components/ui'
+import { explainReasonCode } from '../config/reasonCodes'
 import { useAuth } from '../context/AuthContext'
 
 interface StepMetric {
@@ -53,7 +54,21 @@ interface JobRecord {
   propensity_score: number | null
   decile: number | null
   key_code: string | null
-  step_trail: Array<{ step: string; status: string; detail?: string }>
+  step_trail: Array<{
+    step: string
+    status: string
+    detail?: string
+    raw_address?: string | null
+    raw_city?: string | null
+    raw_state?: string | null
+    raw_zip?: string | null
+    std_address?: string | null
+    cass_changed?: boolean
+    old_address?: string | null
+    new_address?: string | null
+    zip5?: string | null
+    zip4?: string | null
+  }>
 }
 
 interface AiPrediction {
@@ -62,6 +77,13 @@ interface AiPrediction {
   likely_to_convert: boolean
   conversion_tier: string
   ai_rationale: string
+  ml_probability?: number | null
+  ml_likely?: boolean | null
+  ml_reason?: string | null
+}
+
+function describeReason(code: string): string {
+  return explainReasonCode(code) || code.replace(/_/g, ' ').toLowerCase()
 }
 
 const STAGE_LABELS: Record<string, string> = {
@@ -74,6 +96,18 @@ const STAGE_LABELS: Record<string, string> = {
   selection: '7. Selection & AI',
 }
 
+function isCassStandardized(rec: JobRecord): boolean {
+  const intakeStep = (rec.step_trail || []).find((s) => s.step === 'intake')
+  const cassStep = (rec.step_trail || []).find((s) => s.step === 'postal_cass')
+  const rawAddr = intakeStep?.raw_address || ''
+  return (
+    Boolean(cassStep?.cass_changed) ||
+    (Boolean(rawAddr) &&
+      Boolean(rec.address_line_1) &&
+      rawAddr.trim().toUpperCase() !== (rec.address_line_1 || '').trim().toUpperCase())
+  )
+}
+
 export function RunDetailPage() {
   const { id } = useParams()
   const { user } = useAuth()
@@ -81,7 +115,7 @@ export function RunDetailPage() {
   const [run, setRun] = useState<RunDetail | null>(null)
   const [records, setRecords] = useState<JobRecord[]>([])
   const [aiMap, setAiMap] = useState<Record<number, AiPrediction>>({})
-  const [recordTab, setRecordTab] = useState<'ALL' | 'MAILABLE' | 'REJECTED' | 'AI'>('ALL')
+  const [recordTab, setRecordTab] = useState<'ALL' | 'MAILABLE' | 'REJECTED' | 'TRANSFORMED' | 'AI'>('ALL')
   const [reviewAction, setReviewAction] = useState<'approve' | 'reject' | null>(null)
   const [comment, setComment] = useState('')
 
@@ -101,6 +135,13 @@ export function RunDetailPage() {
   }
 
   useEffect(loadRun, [id])
+
+  const isRunning = run?.status === 'PENDING' || run?.status === 'RUNNING'
+  useEffect(() => {
+    if (!isRunning) return
+    const timer = window.setInterval(loadRun, 2000)
+    return () => window.clearInterval(timer)
+  }, [isRunning, id])
 
   async function submitReview() {
     if (!run || !reviewAction) return
@@ -123,6 +164,17 @@ export function RunDetailPage() {
     }
   }
 
+  async function handleRetryFailedRun() {
+    if (!run) return
+    try {
+      await apiRequest(`/api/v1/runs/${run.id}/retry`, { method: 'POST' })
+      notify('success', 'Job retried from latest saved Parquet checkpoint')
+      loadRun()
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Retry failed')
+    }
+  }
+
   if (!run) return <div style={{ color: 'var(--color-text-secondary)' }}>Loading job details...</div>
 
   const droppedSoFar =
@@ -131,9 +183,18 @@ export function RunDetailPage() {
       : run.total_rejected
   const stoppedStep = run.step_metrics.find((m) => m.tolerance_status === 'STOP')
 
+  const zip4EnrichedCount = records.filter((r) => Boolean(r.zip4)).length
+  const cassStdCount = records.filter((r) => isCassStandardized(r)).length
+  const ncoaMovedCount = records.filter((r) => r.ncoa_updated).length
+  const dedupeStep = run.step_metrics.find((m) => m.step_name === 'deduplication')
+  const roofsMergedCount =
+    dedupeStep?.reason_counts?.DEDUPE_HOUSEHOLD_MERGED ??
+    records.filter((r) => r.reason_code === 'DEDUPE_HOUSEHOLD_MERGED').length
+
   const visibleRecords = records.filter((r) => {
     if (recordTab === 'MAILABLE') return r.final_status === 'MAILABLE'
     if (recordTab === 'REJECTED') return r.final_status !== 'MAILABLE'
+    if (recordTab === 'TRANSFORMED') return isCassStandardized(r) || r.ncoa_updated
     return true
   })
 
@@ -151,6 +212,11 @@ export function RunDetailPage() {
         </div>
 
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {run.status === 'FAILED' && (user?.role === 'Admin' || user?.role === 'Data Operations') && (
+            <Button onClick={handleRetryFailedRun}>
+              Retry from Checkpoint
+            </Button>
+          )}
           {run.status === 'NEEDS_REVIEW' && user?.role !== 'Read-only' && (
             <>
               <Button onClick={() => setReviewAction('approve')}>Override Threshold &amp; Continue</Button>
@@ -158,6 +224,16 @@ export function RunDetailPage() {
                 Reject File &amp; Email Partner
               </Button>
             </>
+          )}
+          {run.step_metrics.length > 0 && (
+            <Button
+              variant="secondary"
+              onClick={() =>
+                downloadFile(`/api/v1/runs/${run.id}/download/mid-layer-report`, `job_${run.id}_mid_layer_report.csv`)
+              }
+            >
+              <Download size={15} /> Mid-Layer Report
+            </Button>
           )}
           {(run.status === 'COMPLETED' || run.status === 'REJECTED_BY_REVIEW') && (
             <Button
@@ -263,8 +339,12 @@ export function RunDetailPage() {
                   </div>
                 )}
                 {reasons.length > 0 && (
-                  <div style={{ fontSize: 11, color: 'var(--color-danger)', borderTop: '1px solid var(--color-border)', paddingTop: 6 }}>
-                    {reasons.map(([k, v]) => `${k}: ${v}`).join(' · ')}
+                  <div style={{ fontSize: 11, color: 'var(--color-danger)', borderTop: '1px solid var(--color-border)', paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    {reasons.map(([k, v]) => (
+                      <div key={k}>
+                        <strong>{k} ({v}):</strong> {describeReason(k)}
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
@@ -278,7 +358,7 @@ export function RunDetailPage() {
         title={`Inside Job #${run.id} — Customer Records, Rejections & AI Forecast`}
         action={
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {(['ALL', 'MAILABLE', 'REJECTED', 'AI'] as const).map((tab) => (
+            {(['ALL', 'MAILABLE', 'REJECTED', 'TRANSFORMED', 'AI'] as const).map((tab) => (
               <Button
                 key={tab}
                 size="sm"
@@ -288,12 +368,45 @@ export function RunDetailPage() {
                 {tab === 'ALL' && `All (${records.length})`}
                 {tab === 'MAILABLE' && `Accepted (${records.filter((r) => r.final_status === 'MAILABLE').length})`}
                 {tab === 'REJECTED' && `Rejected (${records.filter((r) => r.final_status !== 'MAILABLE').length})`}
+                {tab === 'TRANSFORMED' &&
+                  `Standardized / Moved (${records.filter((r) => isCassStandardized(r) || r.ncoa_updated).length})`}
                 {tab === 'AI' && 'AI Conversion Forecast'}
               </Button>
             ))}
           </div>
         }
       >
+        {records.length > 0 && (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+              gap: 10,
+              marginBottom: 14,
+              padding: 10,
+              borderRadius: 8,
+              backgroundColor: 'var(--color-bg)',
+              border: '1px solid var(--color-border)',
+            }}
+          >
+            <div style={{ fontSize: 12 }}>
+              <div style={{ color: 'var(--color-text-secondary)' }}>ZIP+4 Enriched</div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: 'var(--color-primary)' }}>{zip4EnrichedCount}</div>
+            </div>
+            <div style={{ fontSize: 12 }}>
+              <div style={{ color: 'var(--color-text-secondary)' }}>CASS Standardized</div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: '#166534' }}>{cassStdCount}</div>
+            </div>
+            <div style={{ fontSize: 12 }}>
+              <div style={{ color: 'var(--color-text-secondary)' }}>NCOA Moved</div>
+              <div style={{ fontSize: 16, fontWeight: 700, color: '#1E40AF' }}>{ncoaMovedCount}</div>
+            </div>
+            <div style={{ fontSize: 12 }}>
+              <div style={{ color: 'var(--color-text-secondary)' }}>Roofs Merged</div>
+              <div style={{ fontSize: 16, fontWeight: 700 }}>{roofsMergedCount}</div>
+            </div>
+          </div>
+        )}
         {visibleRecords.length === 0 ? (
           <EmptyState
             title="No customer records stored for this view"
@@ -313,6 +426,7 @@ export function RunDetailPage() {
                     <>
                       <th>Likely to Convert</th>
                       <th>Prob %</th>
+                      <th>US-State ML (Beta)</th>
                       <th>AI Rationale</th>
                     </>
                   ) : (
@@ -323,9 +437,26 @@ export function RunDetailPage() {
               <tbody>
                 {visibleRecords.map((rec) => {
                   const ai = aiMap[rec.source_row_id]
+                  const intakeStep = (rec.step_trail || []).find((s) => s.step === 'intake')
+                  const cassStep = (rec.step_trail || []).find((s) => s.step === 'postal_cass')
+                  const ncoaStep = (rec.step_trail || []).find((s) => s.step === 'postal_ncoa')
+                  const rawAddr = intakeStep?.raw_address || ''
+                  const rawCsz = [intakeStep?.raw_city, intakeStep?.raw_state, intakeStep?.raw_zip]
+                    .filter(Boolean)
+                    .join(', ')
+                  const cassChanged =
+                    Boolean(cassStep?.cass_changed) ||
+                    (Boolean(rawAddr) &&
+                      Boolean(rec.address_line_1) &&
+                      rawAddr.trim().toUpperCase() !== (rec.address_line_1 || '').trim().toUpperCase())
                   return (
                     <tr key={rec.id}>
-                      <td>#{rec.source_row_id}</td>
+                      <td>
+                        <div style={{ fontWeight: 700 }}>Row #{rec.source_row_id}</div>
+                        <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
+                          CSV Line {rec.source_row_id + 1}
+                        </div>
+                      </td>
                       <td>
                         <div style={{ fontWeight: 600 }}>
                           {[rec.first_name, rec.last_name].filter(Boolean).join(' ') || '—'}
@@ -335,17 +466,63 @@ export function RunDetailPage() {
                         </div>
                       </td>
                       <td style={{ fontSize: 12 }}>
-                        <div>{rec.address_line_1 || '—'}</div>
+                        {rawAddr && (cassChanged || rec.dpv_status === 'confirmed' || rec.ncoa_updated) && (
+                          <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginBottom: 2 }}>
+                            Raw: {rawAddr}
+                            {rawCsz ? ` (${rawCsz})` : ''}
+                          </div>
+                        )}
+                        <div style={{ fontWeight: 500 }}>{rec.address_line_1 || '—'}</div>
                         <div style={{ color: 'var(--color-text-secondary)' }}>
                           {[rec.city, rec.state, rec.zip5 ? `${rec.zip5}${rec.zip4 ? `-${rec.zip4}` : ''}` : '']
                             .filter(Boolean)
                             .join(', ')}
                         </div>
+                        <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 }}>
+                          {rec.dpv_status === 'confirmed' && (
+                            <span
+                              style={{
+                                fontSize: 10,
+                                fontWeight: 600,
+                                padding: '1px 6px',
+                                borderRadius: 999,
+                                backgroundColor: '#DCFCE7',
+                                color: '#166534',
+                              }}
+                            >
+                              {cassChanged ? 'CASS Standardized' : 'CASS Confirmed'}
+                            </span>
+                          )}
+                          {rec.ncoa_updated && (
+                            <span
+                              title={
+                                ncoaStep?.old_address
+                                  ? `Moved from ${ncoaStep.old_address} to ${ncoaStep.new_address || rec.address_line_1}`
+                                  : undefined
+                              }
+                              style={{
+                                fontSize: 10,
+                                fontWeight: 600,
+                                padding: '1px 6px',
+                                borderRadius: 999,
+                                backgroundColor: '#DBEAFE',
+                                color: '#1E40AF',
+                              }}
+                            >
+                              NCOA Moved
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td><StatusBadge status={rec.final_status} /></td>
                       <td style={{ fontSize: 12 }}>
                         {rec.reason_code ? (
-                          <span style={{ color: 'var(--color-danger)', fontWeight: 600 }}>{rec.reason_code}</span>
+                          <div>
+                            <div style={{ color: 'var(--color-danger)', fontWeight: 600 }}>{rec.reason_code}</div>
+                            <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
+                              {describeReason(rec.reason_code)}
+                            </div>
+                          </div>
                         ) : (
                           <span style={{ color: 'var(--color-success)' }}>Passed all stages</span>
                         )}
@@ -360,6 +537,19 @@ export function RunDetailPage() {
                             ) : '—'}
                           </td>
                           <td>{ai ? `${(ai.conversion_probability * 100).toFixed(1)}%` : '—'}</td>
+                          <td title={ai?.ml_reason || undefined}>
+                            {ai && ai.ml_probability != null ? (
+                              <span
+                                style={{
+                                  fontWeight: 600,
+                                  fontSize: 12,
+                                  color: ai.ml_likely ? 'var(--color-success)' : 'var(--color-text-secondary)',
+                                }}
+                              >
+                                {(ai.ml_probability * 100).toFixed(1)}% ({ai.ml_likely ? 'Likely' : 'Unlikely'})
+                              </span>
+                            ) : '—'}
+                          </td>
                           <td style={{ fontSize: 12, maxWidth: 260 }}>{ai?.ai_rationale || '—'}</td>
                         </>
                       ) : (

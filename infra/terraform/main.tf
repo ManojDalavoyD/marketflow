@@ -138,7 +138,7 @@ resource "aws_security_group" "data" {
     from_port       = 5432
     to_port         = 5432
     protocol        = "tcp"
-    security_groups = [aws_security_group.ecs.id]
+    security_groups = [aws_security_group.ecs.id, aws_security_group.ssm_bastion.id]
   }
   ingress {
     from_port       = 6379
@@ -459,6 +459,7 @@ resource "aws_ecs_task_definition" "api" {
       { name = "S3_BUCKET_RAW", value = aws_s3_bucket.buckets["raw"].id },
       { name = "S3_BUCKET_OUTPUTS", value = aws_s3_bucket.buckets["outputs"].id },
       { name = "S3_BUCKET_REFERENCE", value = aws_s3_bucket.buckets["reference"].id },
+      { name = "SQS_INTAKE_QUEUE_URL", value = aws_sqs_queue.intake_events.url },
       { name = "DATA_RETENTION_DAYS", value = tostring(var.data_retention_days) },
       { name = "NOTIFICATION_BACKEND", value = "ses" },
       { name = "SES_REGION", value = var.aws_region },
@@ -488,6 +489,11 @@ resource "aws_ecs_service" "api" {
   task_definition = aws_ecs_task_definition.api.arn
   desired_count   = var.api_desired_count
   launch_type     = "FARGATE"
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
 
   network_configuration {
     subnets          = aws_subnet.public[*].id
@@ -533,6 +539,11 @@ resource "aws_ecs_service" "frontend" {
   desired_count   = var.frontend_desired_count
   launch_type     = "FARGATE"
 
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
   network_configuration {
     subnets          = aws_subnet.public[*].id
     security_groups  = [aws_security_group.ecs.id]
@@ -569,6 +580,7 @@ resource "aws_ecs_task_definition" "worker" {
       { name = "S3_BUCKET_RAW", value = aws_s3_bucket.buckets["raw"].id },
       { name = "S3_BUCKET_OUTPUTS", value = aws_s3_bucket.buckets["outputs"].id },
       { name = "S3_BUCKET_REFERENCE", value = aws_s3_bucket.buckets["reference"].id },
+      { name = "SQS_INTAKE_QUEUE_URL", value = aws_sqs_queue.intake_events.url },
       { name = "NOTIFICATION_BACKEND", value = "ses" },
       { name = "SES_REGION", value = var.aws_region },
       { name = "SMTP_FROM", value = var.ses_sender_email },
@@ -598,9 +610,124 @@ resource "aws_ecs_service" "worker" {
   desired_count   = var.worker_desired_count
   launch_type     = "FARGATE"
 
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
   network_configuration {
     subnets          = aws_subnet.public[*].id
     security_groups  = [aws_security_group.ecs.id]
     assign_public_ip = true
+  }
+}
+
+resource "aws_ecs_task_definition" "beat" {
+  family                   = "${local.name_prefix}-beat"
+  network_mode             = "awsvpc"
+  requires_compatibilities = ["FARGATE"]
+  cpu                      = "256"
+  memory                   = "512"
+  execution_role_arn       = aws_iam_role.ecs_task_execution.arn
+  task_role_arn            = aws_iam_role.ecs_task_role.arn
+
+  container_definitions = jsonencode([{
+    name      = "beat"
+    image     = "${aws_ecr_repository.api.repository_url}:latest"
+    essential = true
+    command   = ["celery", "-A", "app.worker.celery_app", "beat", "--loglevel=info"]
+    environment = [
+      { name = "APP_ENV", value = var.env },
+      { name = "S3_REGION", value = var.aws_region },
+      { name = "CELERY_BROKER_URL", value = "redis://${aws_elasticache_cluster.redis.cache_nodes[0].address}:6379/0" },
+      { name = "CELERY_RESULT_BACKEND", value = "redis://${aws_elasticache_cluster.redis.cache_nodes[0].address}:6379/1" },
+      { name = "SQS_INTAKE_QUEUE_URL", value = aws_sqs_queue.intake_events.url }
+    ]
+    secrets = [
+      { name = "DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:DATABASE_URL::" },
+      { name = "ACXIOM_DATABASE_URL", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:ACXIOM_DATABASE_URL::" },
+      { name = "JWT_SECRET_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:JWT_SECRET_KEY::" },
+      { name = "PII_ENCRYPTION_KEY", valueFrom = "${aws_secretsmanager_secret.app_secrets.arn}:PII_ENCRYPTION_KEY::" }
+    ]
+    logConfiguration = {
+      logDriver = "awslogs"
+      options = {
+        "awslogs-group"         = aws_cloudwatch_log_group.ecs.name
+        "awslogs-region"        = var.aws_region
+        "awslogs-stream-prefix" = "beat"
+      }
+    }
+  }])
+}
+
+resource "aws_ecs_service" "beat" {
+  name            = "${local.name_prefix}-beat"
+  cluster         = aws_ecs_cluster.main.id
+  task_definition = aws_ecs_task_definition.beat.arn
+  desired_count   = 1
+  launch_type     = "FARGATE"
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
+  network_configuration {
+    subnets          = aws_subnet.public[*].id
+    security_groups  = [aws_security_group.ecs.id]
+    assign_public_ip = true
+  }
+}
+
+# ── SSM Bastion (zero inbound ports; secure port-forwarding to private RDS) ───
+data "aws_ssm_parameter" "al2023_x86_ami" {
+  name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
+}
+
+resource "aws_security_group" "ssm_bastion" {
+  name        = "${local.name_prefix}-ssm-bastion-sg"
+  description = "Zero-inbound SG for SSM Session Manager bastion to reach private RDS"
+  vpc_id      = aws_vpc.main.id
+
+  egress {
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
+resource "aws_iam_role" "ssm_bastion" {
+  name = "${local.name_prefix}-ssm-bastion-role"
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ec2.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+    }]
+  })
+}
+
+resource "aws_iam_role_policy_attachment" "ssm_bastion_core" {
+  role       = aws_iam_role.ssm_bastion.name
+  policy_arn = "arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore"
+}
+
+resource "aws_iam_instance_profile" "ssm_bastion" {
+  name = "${local.name_prefix}-ssm-bastion-profile"
+  role = aws_iam_role.ssm_bastion.name
+}
+
+resource "aws_instance" "ssm_bastion" {
+  ami                         = data.aws_ssm_parameter.al2023_x86_ami.value
+  instance_type               = "t3.micro"
+  subnet_id                   = aws_subnet.public[0].id
+  vpc_security_group_ids      = [aws_security_group.ssm_bastion.id]
+  iam_instance_profile        = aws_iam_instance_profile.ssm_bastion.name
+  associate_public_ip_address = true
+
+  tags = {
+    Name = "${local.name_prefix}-ssm-bastion"
   }
 }

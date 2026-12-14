@@ -326,3 +326,58 @@ def test_tolerance_breach_pauses_and_maker_checker_resumes(
         headers={"Authorization": f"Bearer {admin_token}"},
     ).json()
     assert run_after["status"] == "COMPLETED"
+
+
+def test_failed_run_retries_from_parquet_checkpoint(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    from app.models.run import RunStatusEnum
+
+    _seed_user(db_session, "admin@lbg.com", RoleEnum.ADMIN)
+    _seed_user(db_session, "ops@lbg.com", RoleEnum.DATA_OPS)
+    db_session.commit()
+
+    admin_token = _login(client, "admin@lbg.com")
+    ops_token = _login(client, "ops@lbg.com")
+    partner_id = _setup_partner_rules_and_reference(client, admin_token, ops_token)
+
+    csv_content = (
+        "ID,FNAME,LNAME,ADDR1,CITY,ST,ZIP,DOB\n"
+        "C1,Mary,Jones,789 Pine Road,Chicago,IL,60601,1985-03-15\n"
+    ).encode("utf-8")
+
+    res = client.post(
+        "/api/v1/runs/upload",
+        headers={"Authorization": f"Bearer {ops_token}"},
+        data={
+            "partner_id": str(partner_id),
+            "campaign_code": "CAMP_RETRY",
+            "product_code": "TERM_LIFE_A",
+            "received_date": date.today().isoformat(),
+        },
+        files={"file": ("retry_test.csv", csv_content, "text/csv")},
+    )
+    assert res.status_code == 201
+    run_id = res.json()["id"]
+
+    # Simulate a mid-pipeline failure after postal_cass (step 3), with Parquet checkpoint saved
+    run_obj = db_session.query(Run).filter(Run.id == run_id).first()
+    assert run_obj is not None
+    run_obj.status = RunStatusEnum.FAILED
+    run_obj.current_step = "postal_ncoa"
+    db_session.query(RunStepMetric).filter(
+        RunStepMetric.run_id == run_id,
+        RunStepMetric.step_order > 3,
+    ).delete()
+    db_session.commit()
+
+    retry_res = client.post(
+        f"/api/v1/runs/{run_id}/retry",
+        headers={"Authorization": f"Bearer {ops_token}"},
+    )
+    assert retry_res.status_code == 200
+    body = retry_res.json()
+    assert body["status"] == "COMPLETED"
+    assert body["total_mailable"] == 1
+    assert len(body["step_metrics"]) == 7

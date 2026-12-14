@@ -1,28 +1,49 @@
 # MarketFlow — Enterprise Direct-Mail Data Processing Platform
 
-MarketFlow brings partner data intake, hygiene, simulated USPS CASS/NCOA postal processing, deduplication, suppression, config-driven error-rate tolerance controls, propensity scoring, and full audit lineage in-house for LBG.
+**Author & Maintainer:** **Manoj Dalavoy** ([`ManojDalavoyD`](https://github.com/ManojDalavoyD/marketflow))  
+**Stack:** Python 3.11 · FastAPI · **Polars** · React 18 (TypeScript) · Dual PostgreSQL 16 RDS · scikit-learn · Terraform · AWS ECS Fargate / ALB / S3 / SQS / SES
 
-## Architecture & Stack
-- **Backend & Pipeline:** Python 3.11+, FastAPI, **Polars** (multithreaded Arrow DataFrames), SQLAlchemy 2.0, Celery + Redis
-- **Frontend:** React 18 + TypeScript + Vite (strictly following [`docs/design/UI_DESIGN_SYSTEM.md`](docs/design/UI_DESIGN_SYSTEM.md))
-- **Storage & Services:** PostgreSQL 16, S3 / MinIO, `atmoz/sftp`, MailHog / AWS SES
-- **Infrastructure:** Docker Compose (local) & AWS Terraform IaC (`infra/terraform/` for `dev`, `qa`, `prod`)
+---
 
-## Key Documentation
-- [`docs/architecture/ARCHITECTURE_AND_FLOW.md`](docs/architecture/ARCHITECTURE_AND_FLOW.md)
-- [`docs/design/UI_DESIGN_SYSTEM.md`](docs/design/UI_DESIGN_SYSTEM.md)
-- [`docs/jira/RULES_SCHEMA_AND_THRESHOLDS.md`](docs/jira/RULES_SCHEMA_AND_THRESHOLDS.md)
-- [`docs/research/CASS_NCOA_RESEARCH_NOTE.md`](docs/research/CASS_NCOA_RESEARCH_NOTE.md)
-- [`docs/qa/PLANTED_ERRORS_MANIFEST.md`](docs/qa/PLANTED_ERRORS_MANIFEST.md)
+## Overview
+**MarketFlow** is an enterprise direct-mail data quality, postal hygiene, compliance suppression, campaign pooling, tolerance control, and AI propensity platform built for LBG. It brings partner file intake, USPS CASS/DPV standardization, NCOALink move updates, configurable deduplication & survivorship, Dual-RDS compliance suppression, maker-checker approvals, and audit lineage completely in-house.
 
-## Quick Verification
+### Key Highlights
+- **1,050,000+ Records in 19.44s:** Vectorized Rust-backed **Polars** pipeline with Parquet stage checkpoints ([1M POC Benchmark](docs/qa/POC_1M_BENCHMARK.md)).
+- **Dual-RDS Data Governance:** Physically isolates LBG/CRM data (`DATABASE_URL`) from third-party Acxiom & USPS CASS/NCOA reference data (`ACXIOM_DATABASE_URL`) inside private VPC subnets.
+- **Configurable Rules & Deduplication:** Match Key Presets (`strict`, `standard`, `relaxed`), Household Survivorship (`most_recent_then_most_complete`, `most_complete`, `highest_propensity`), NCOA Lookback Windows (`18–48m`), and `reject_missing_unit`.
+- **Full Transparency & Auditability:** Non-overwriting **Auto-Map CSV Suggestions**, **Before → After CASS Standardization Diff**, **Row # & CSV Line** tracking (even on `NEEDS_REVIEW` pauses), **Mid-Layer Hygiene Report CSV**, **PDF Compliance Certificates**, and **HTML SES Emails**.
+- **AI Propensity & Experimental US-State ML:** Logistic propensity scoring plus a separate `HistGradientBoostingClassifier` US-State ML model (`ROC-AUC 0.8315`).
+- **Hands-Free AWS S3 Auto-Intake:** Onboarding a partner auto-creates `partners/<code>/inbox/` in S3; CSV drops flow via S3 → SQS → `beat` → `worker` → SES automatically.
+
+---
+
+## Complete Documentation Index
+
+| Document | Description |
+|---|---|
+| **[User Manual](docs/USER_MANUAL.md)** | Complete role-by-role guide (Admin, Data Ops, Analyst, Read-Only), demo logins & bank matrix, job creation, Before→After CASS diff, and Maker-Checker approvals |
+| **[Architecture & Data Flow](ARCHITECTURE.md)** | High-level AWS VPC, ALB, ECS Fargate, Dual RDS, and 7-stage Polars pipeline Mermaid diagrams |
+| **[Database Schema (Dual RDS)](docs/architecture/DATABASE_SCHEMA.md)** | Mermaid ER diagram, all 22 tables across Company RDS & Acxiom RDS, and `rule_sets.config` JSON schema |
+| **[Tools & Tech Stack](docs/architecture/TOOLS_AND_TECH_STACK.md)** | Full inventory of backend, frontend, ML, security, and AWS services & why each was chosen |
+| **[Synthesised Data Snapshots](docs/architecture/SYNTHETIC_DATA_SNAPSHOTS.md)** | Snapshots & counts of all 10 US banks, 14 RBAC users, 850+ CRM rows, 970+ Acxiom rows, CASS & NCOA datasets |
+| **[1M+ Records POC Benchmark](docs/qa/POC_1M_BENCHMARK.md)** | Verified `19.44s` benchmark on 1,050,000+ synthetic records with planted defect verification |
+| **[Deployment Strategies & Guide](docs/deployment/DEPLOYMENT_GUIDE.md)** | Terraform IaC, ECR/ECS rolling deployment, SSM Bastion for private RDS, post-demo `terraform destroy` cleanup, and local fallback |
+| **[UI Design System](docs/design/UI_DESIGN_SYSTEM.md)** | Design tokens, layout rules, and component standards |
+| **[Rules Schema & Thresholds](docs/jira/RULES_SCHEMA_AND_THRESHOLDS.md)** | Detailed tolerance rules and validation schemas |
+| **[CASS / NCOA Research & Planted Errors](docs/research/CASS_NCOA_RESEARCH_NOTE.md)** | Postal research notes and [Planted Errors Manifest](docs/qa/PLANTED_ERRORS_MANIFEST.md) |
+
+---
+
+## Quick Verification (Local / Offline)
 ```powershell
-# 1. Backend tests (includes 1,050,000-row Polars benchmark)
+# 1. Backend tests (40+ tests including 1,050,000-row benchmark) & lint
 cd backend
-..\.venv\Scripts\python.exe -m pytest -v
-..\.venv\Scripts\python.exe -m ruff check app tests
+$env:STORAGE_BACKEND='local'
+..\.venv\Scripts\pytest.exe -q
+..\.venv\Scripts\ruff.exe check app tests
 
-# 2. Frontend production build
+# 2. Frontend typecheck & production build
 cd ..\frontend
 npm run build
 

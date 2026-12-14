@@ -160,3 +160,53 @@ def test_household_deduplication_merges_same_roof_into_single_mail() -> None:
     assert rows[1]["_status"] == "ACTIVE"
     assert rows[2]["_status"] == "DUPLICATE"
     assert rows[2]["_reason_code"] == "DEDUPE_HOUSEHOLD_MERGED"
+
+
+def test_match_key_preset_relaxed_catches_first_initial_and_survivorship_most_complete() -> None:
+    from app.pipeline.engine import step_deduplicate
+
+    df = pl.DataFrame(
+        [
+            {
+                "source_row_id": 1,
+                "std_first_name": "BOB",
+                "std_last_name": "TAYLOR",
+                "std_address_line_1": "500 OAK AVE",
+                "zip5": "60601",
+                "zip4": None,
+                "dob": None,
+                "external_customer_id": "E1",
+                "dpv_status": "confirmed",
+                "partner_record_date": "2026-10-05",
+                "_status": "ACTIVE",
+                "_reason_code": None,
+            },
+            {
+                "source_row_id": 2,
+                "std_first_name": "B",
+                "std_last_name": "TAYLOR",
+                "std_address_line_1": "500 OAK AVE",
+                "zip5": "60601",
+                "zip4": "1111",
+                "dob": "1985-05-05",
+                "external_customer_id": "E2",
+                "dpv_status": "confirmed",
+                "partner_record_date": "2026-10-01",
+                "_status": "ACTIVE",
+                "_reason_code": None,
+            },
+        ]
+    )
+    out_df, reasons = step_deduplicate(
+        df,
+        level="individual",
+        match_key_preset="relaxed",
+        survivorship="most_complete",
+    )
+    assert reasons == {"DEDUPE_DUPLICATE": 1}
+    rows = {r["source_row_id"]: r for r in out_df.to_dicts()}
+    # Row 2 has dob + zip4 + external_customer_id + confirmed (completeness 4 vs 2)
+    assert rows[2]["_status"] == "ACTIVE"
+    assert rows[1]["_status"] == "DUPLICATE"
+    assert rows[1]["_reason_code"] == "DEDUPE_DUPLICATE"
+

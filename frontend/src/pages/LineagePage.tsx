@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { apiRequest } from '../api/client'
 import { Button, Card, EmptyState, Input, StatusBadge } from '../components/ui'
+import { explainReasonCode } from '../config/reasonCodes'
 
 interface LineageItem {
   id: number
@@ -18,6 +19,7 @@ interface LineageItem {
   ncoa_updated: boolean
   final_status: string
   reason_code: string | null
+  reason_explanation?: string | null
   propensity_score: number | null
   decile: number | null
   key_code: string | null
@@ -104,7 +106,18 @@ export function LineagePage() {
                     <td>{r.dpv_status ? <StatusBadge status={r.dpv_status} /> : '—'}</td>
                     <td>{r.ncoa_updated ? <StatusBadge status="MOVED" /> : 'No'}</td>
                     <td><StatusBadge status={r.final_status} /></td>
-                    <td style={{ fontSize: 12 }}>{r.reason_code || r.key_code || '—'}</td>
+                    <td style={{ fontSize: 12 }}>
+                      {r.reason_code ? (
+                        <div>
+                          <div style={{ color: 'var(--color-danger)', fontWeight: 600 }}>{r.reason_code}</div>
+                          <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
+                            {r.reason_explanation || explainReasonCode(r.reason_code)}
+                          </div>
+                        </div>
+                      ) : (
+                        r.key_code || '—'
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>

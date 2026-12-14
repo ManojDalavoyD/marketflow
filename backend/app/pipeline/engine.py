@@ -398,24 +398,94 @@ def step_ncoa(
     return df, reason_counts, moved_count
 
 
-def step_deduplicate(
-    df: pl.DataFrame,
-    prior_campaign_keys: set[str] | None = None,
-    level: str = "individual",
-) -> tuple[pl.DataFrame, dict[str, int]]:
-    """Deduplicate active records (individual exact match + optional household roof merge)."""
-    prior_keys = prior_campaign_keys or set()
-    df = df.with_columns(
-        pl.concat_str(
+def _build_match_key_expr(preset: str) -> pl.Expr:
+    """Build Polars match-key expression for strict, standard, or relaxed deduplication."""
+    if preset == "standard":
+        return pl.concat_str(
             [
                 pl.col("std_last_name"),
                 pl.col("std_first_name"),
                 pl.col("std_address_line_1"),
                 pl.col("zip5"),
-                pl.col("zip4").fill_null("0000"),
             ],
             separator="|",
-        ).alias("_match_key"),
+        )
+    if preset == "relaxed":
+        return pl.concat_str(
+            [
+                pl.col("std_last_name"),
+                pl.col("std_first_name").str.slice(0, 1),
+                pl.col("std_address_line_1"),
+                pl.col("zip5"),
+            ],
+            separator="|",
+        )
+    return pl.concat_str(
+        [
+            pl.col("std_last_name"),
+            pl.col("std_first_name"),
+            pl.col("std_address_line_1"),
+            pl.col("zip5"),
+            pl.col("zip4").fill_null("0000"),
+        ],
+        separator="|",
+    )
+
+
+def step_deduplicate(
+    df: pl.DataFrame,
+    prior_campaign_keys: set[str] | None = None,
+    level: str = "individual",
+    match_key_preset: str = "strict",
+    survivorship: str = "most_recent_then_most_complete",
+) -> tuple[pl.DataFrame, dict[str, int]]:
+    """Deduplicate active records (configurable match key + survivorship + optional household merge)."""
+    prior_keys = prior_campaign_keys or set()
+
+    cols = set(df.columns)
+    completeness_terms: list[pl.Expr] = [pl.lit(0)]
+    if "dob" in cols:
+        completeness_terms.append(
+            pl.when(pl.col("dob").is_not_null() & (pl.col("dob").cast(pl.Utf8).str.len_chars() > 0)).then(1).otherwise(0)
+        )
+    if "zip4" in cols:
+        completeness_terms.append(
+            pl.when(pl.col("zip4").is_not_null() & (pl.col("zip4").cast(pl.Utf8).str.len_chars() > 0)).then(1).otherwise(0)
+        )
+    if "external_customer_id" in cols:
+        completeness_terms.append(
+            pl.when(
+                pl.col("external_customer_id").is_not_null()
+                & (pl.col("external_customer_id").cast(pl.Utf8).str.len_chars() > 0)
+            )
+            .then(1)
+            .otherwise(0)
+        )
+    if "dpv_status" in cols:
+        completeness_terms.append(pl.when(pl.col("dpv_status") == "confirmed").then(1).otherwise(0))
+
+    completeness_expr = completeness_terms[0]
+    for term in completeness_terms[1:]:
+        completeness_expr = completeness_expr + term
+
+    propensity_terms: list[pl.Expr] = [pl.lit(0)]
+    if "dpv_status" in cols:
+        propensity_terms.append(pl.when(pl.col("dpv_status") == "confirmed").then(40).otherwise(0))
+    if "age" in cols:
+        propensity_terms.append(
+            pl.when(pl.col("age").cast(pl.Int64, strict=False).is_between(28, 65).fill_null(False))
+            .then(30)
+            .otherwise(10)
+        )
+    if "ncoa_updated" in cols:
+        propensity_terms.append(pl.when(~pl.col("ncoa_updated").fill_null(False)).then(20).otherwise(0))
+
+    propensity_hint_expr = propensity_terms[0]
+    for term in propensity_terms[1:]:
+        propensity_hint_expr = propensity_hint_expr + term
+
+    df = df.with_columns(
+        _build_match_key_expr(match_key_preset).alias("_match_key"),
         pl.concat_str(
             [
                 pl.col("std_address_line_1"),
@@ -424,11 +494,23 @@ def step_deduplicate(
             separator="|",
         ).alias("_household_key"),
         pl.col("partner_record_date").fill_null("1900-01-01").alias("_sort_date"),
+        completeness_expr.alias("_completeness"),
+        propensity_hint_expr.alias("_score_hint"),
     )
 
+    if survivorship == "most_complete":
+        sort_cols = ["_completeness", "_sort_date", "source_row_id"]
+        sort_desc = [True, True, False]
+    elif survivorship == "highest_propensity":
+        sort_cols = ["_score_hint", "_sort_date", "source_row_id"]
+        sort_desc = [True, True, False]
+    else:
+        sort_cols = ["_sort_date", "_completeness", "source_row_id"]
+        sort_desc = [True, True, False]
+
     active = df.filter(pl.col("_status") == "ACTIVE").sort(
-        ["_match_key", "_sort_date", "source_row_id"],
-        descending=[False, True, False],
+        ["_match_key", *sort_cols],
+        descending=[False, *sort_desc],
     )
     active = active.with_columns(
         (
@@ -444,8 +526,8 @@ def step_deduplicate(
     hh_dup_ids: set[int] = set()
     if level == "household":
         surviving_after_ind = active.filter(~pl.col("source_row_id").is_in(list(dup_ids))).sort(
-            ["_household_key", "_sort_date", "source_row_id"],
-            descending=[False, True, False],
+            ["_household_key", *sort_cols],
+            descending=[False, *sort_desc],
         )
         surviving_after_ind = surviving_after_ind.with_columns(
             (

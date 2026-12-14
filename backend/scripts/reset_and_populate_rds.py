@@ -10,6 +10,7 @@ from app.core.security import hash_password
 from app.db.init_db import init_db
 from app.db.session import AcxiomSessionLocal, SessionLocal, acxiom_engine, engine
 from app.models.approval import ApprovalRequest
+from app.models.campaign import Campaign, CampaignMailedPool, CampaignStatusEnum
 from app.models.dbm import DbmJobReport
 from app.models.ingestion import IngestedFile
 from app.models.partner import Partner, PartnerLayout
@@ -33,6 +34,7 @@ from app.models.suppression import (
 )
 from app.models.user import RoleEnum, User
 from app.services.rules_service import DEFAULT_RULE_CONFIG
+from app.services.run_service import create_run_from_bytes, execute_pipeline_for_run
 
 # Real US city / state / ZIP5 anchors across all 50 states + DC
 US_CITY_ANCHORS: list[tuple[str, str, str, str]] = [
@@ -129,14 +131,18 @@ def reset_and_populate() -> None:
     acxiom_db = AcxiomSessionLocal() if acxiom_engine is not engine else db
 
     try:
-        # 1. Clear old transactional, reference, suppression & feed rows (preserve users)
+        # 1. Clear old transactional, campaign, partner, reference, suppression & feed rows (preserve users)
         for model in (
+            CampaignMailedPool,
             RecordLineage,
             RunStepMetric,
             DbmJobReport,
             ApprovalRequest,
             IngestedFile,
             Run,
+            Campaign,
+            PartnerLayout,
+            Partner,
             SuppressionEntry,
             SuppressionList,
             StateProductExclusion,
@@ -171,50 +177,51 @@ def reset_and_populate() -> None:
         admin = db.query(User).filter_by(role=RoleEnum.ADMIN).first() or db.query(User).first()
         assert admin is not None
 
-        # 3. Ensure 3 realistic partner banks & layouts exist (using SES-verified email for demo)
+        # 3. Seed 5 famous US Partner Banks & active layouts (SES-verified email for demo)
         partner_specs = [
-            ("BANK_A", "First Horizon Bank", "dalavoymanoj610@gmail.com", "partners/bank_a/inbox/", "0 6 * * 1"),
-            ("BANK_B", "Midwest Credit Union", "dalavoymanoj610@gmail.com", "partners/bank_b/inbox/", "0 7 * * 2"),
-            ("BANK_C", "Pacific Coast Bank", "dalavoymanoj610@gmail.com", "partners/bank_c/inbox/", "0 8 * * 3"),
+            ("JPMORGAN", "JPMorgan Chase & Co.", "dalavoymanoj610@gmail.com", "partners/jpmorgan/inbox/", "0 6 * * 1"),
+            ("BOFA", "Bank of America", "dalavoymanoj610@gmail.com", "partners/bofa/inbox/", "0 7 * * 2"),
+            ("WELLSFARGO", "Wells Fargo & Company", "dalavoymanoj610@gmail.com", "partners/wellsfargo/inbox/", "0 8 * * 3"),
+            ("CITIBANK", "Citibank N.A.", "dalavoymanoj610@gmail.com", "partners/citibank/inbox/", "0 9 * * 4"),
+            ("USBANK", "U.S. Bank National Association", "dalavoymanoj610@gmail.com", "partners/usbank/inbox/", "0 10 * * 5"),
         ]
+        seeded_partners: dict[str, Partner] = {}
         for code, pname, email, prefix, cron in partner_specs:
-            p = db.query(Partner).filter_by(code=code).first()
-            if p is None:
-                p = Partner(
-                    code=code,
-                    name=pname,
-                    contact_email=email,
-                    s3_landing_prefix=prefix,
-                    delivery_schedule_cron=cron,
+            p = Partner(
+                code=code,
+                name=pname,
+                contact_email=email,
+                s3_landing_prefix=prefix,
+                delivery_schedule_cron=cron,
+            )
+            db.add(p)
+            db.flush()
+            seeded_partners[code] = p
+            db.add(
+                PartnerLayout(
+                    partner_id=p.id,
+                    version=1,
+                    name=f"{pname} Standard CSV",
+                    file_format="csv",
+                    column_map={
+                        "ID": "external_customer_id",
+                        "FNAME": "first_name",
+                        "LNAME": "last_name",
+                        "ADDR1": "address_line_1",
+                        "CITY": "city",
+                        "ST": "state",
+                        "ZIP": "zip",
+                        "DOB": "dob",
+                    },
+                    mandatory_source_columns=["FNAME", "LNAME", "ADDR1", "CITY", "ST", "ZIP"],
+                    is_active=True,
+                    created_by_user_id=admin.id,
                 )
-                db.add(p)
-                db.flush()
-            else:
-                p.contact_email = email
-        for existing_p in db.query(Partner).all():
-            existing_p.contact_email = "dalavoymanoj610@gmail.com"
-            if db.query(PartnerLayout).filter_by(partner_id=p.id, is_active=True).count() == 0:
-                db.add(
-                    PartnerLayout(
-                        partner_id=p.id,
-                        version=1,
-                        name=f"{pname} Standard CSV",
-                        file_format="csv",
-                        column_map={
-                            "ID": "external_customer_id",
-                            "FNAME": "first_name",
-                            "LNAME": "last_name",
-                            "ADDR1": "address_line_1",
-                            "CITY": "city",
-                            "ST": "state",
-                            "ZIP": "zip",
-                            "DOB": "dob",
-                        },
-                        mandatory_source_columns=["FNAME", "LNAME", "ADDR1", "CITY", "ST", "ZIP"],
-                        is_active=True,
-                        created_by_user_id=admin.id,
-                    )
-                )
+            )
+        # Re-scope Analyst & Read-only demo users to JPMorgan Chase (first bank)
+        jpm_id = seeded_partners["JPMORGAN"].id
+        for u in db.query(User).filter(User.role.in_([RoleEnum.ANALYST, RoleEnum.READ_ONLY])).all():
+            u.partner_ids = [jpm_id]
         db.commit()
 
         # Ensure baseline active RuleSet exists
@@ -333,7 +340,7 @@ def reset_and_populate() -> None:
             ]
         )
 
-        # 6. Populate Acxiom Vendor RDS: AcxiomSuppressionFeed (20 DNM + 20 Deceased)
+        # 6. Populate Acxiom Vendor RDS: AcxiomSuppressionFeed (50 DNM + 50 Deceased = 100)
         acxiom_feeds = [
             AcxiomSuppressionFeed(
                 list_type=SuppressionListTypeEnum.DO_NOT_MAIL,
@@ -352,7 +359,7 @@ def reset_and_populate() -> None:
                 reason_detail="Acxiom SSA Death Master File",
             ),
         ]
-        for i in range(19):
+        for i in range(49):
             _, _, z5, _ = US_CITY_ANCHORS[i % len(US_CITY_ANCHORS)]
             acxiom_feeds.append(
                 AcxiomSuppressionFeed(
@@ -377,7 +384,7 @@ def reset_and_populate() -> None:
         acxiom_db.add_all(acxiom_feeds)
         acxiom_db.commit()
 
-        # 7. Populate Company RDS: CrmCustomerFeed (40 LBG Policyholders & Prior Responders)
+        # 7. Populate Company RDS: CrmCustomerFeed (50 Existing Customers + 50 Prior Responders = 100)
         products = ["TERM_LIFE", "WHOLE_LIFE", "AUTO_INSURANCE", "HOME_INSURANCE"]
         crm_feeds = [
             CrmCustomerFeed(
@@ -399,11 +406,11 @@ def reset_and_populate() -> None:
                 reason_detail="LBG CRM Quote Response (45 days)",
             ),
         ]
-        for i in range(38):
+        for i in range(98):
             _, _, z5, _ = US_CITY_ANCHORS[(i + 5) % len(US_CITY_ANCHORS)]
             ltype = (
                 SuppressionListTypeEnum.EXISTING_CUSTOMER
-                if i < 24
+                if i < 49
                 else SuppressionListTypeEnum.PRIOR_RESPONDER
             )
             prod = products[i % len(products)]
@@ -511,8 +518,125 @@ def reset_and_populate() -> None:
             )
         db.commit()
 
+        # 10. Seed 4 Managed Campaigns across the 5 US Banks + 3 realistic Demo Jobs
+        campaigns = [
+            Campaign(
+                campaign_code="CAMP2026_Q4",
+                name="Q4 Term Life Acquisition (JPMorgan)",
+                partner_id=seeded_partners["JPMORGAN"].id,
+                product_code="TERM_LIFE",
+                target_mail_volume=50000,
+                budget_usd=32500.0,
+                cost_per_piece_usd=0.65,
+                control_holdout_pct=5.0,
+                allowed_states=[],
+                status=CampaignStatusEnum.ACTIVE,
+                created_by_user_id=admin.id,
+            ),
+            Campaign(
+                campaign_code="BOFA_AUTO_Q1",
+                name="Bank of America Auto Cross-Sell",
+                partner_id=seeded_partners["BOFA"].id,
+                product_code="AUTO_INSURANCE",
+                target_mail_volume=25000,
+                budget_usd=16250.0,
+                cost_per_piece_usd=0.65,
+                control_holdout_pct=10.0,
+                allowed_states=["IL", "TX", "OH", "PA", "FL", "CA", "WA", "CO"],
+                status=CampaignStatusEnum.ACTIVE,
+                created_by_user_id=admin.id,
+            ),
+            Campaign(
+                campaign_code="WF_HOME_2027",
+                name="Wells Fargo Home Protection",
+                partner_id=seeded_partners["WELLSFARGO"].id,
+                product_code="HOME_INSURANCE",
+                target_mail_volume=30000,
+                budget_usd=19500.0,
+                cost_per_piece_usd=0.65,
+                control_holdout_pct=0.0,
+                allowed_states=[],
+                status=CampaignStatusEnum.ACTIVE,
+                created_by_user_id=admin.id,
+            ),
+            Campaign(
+                campaign_code="CITI_WL_2027",
+                name="Citibank Whole Life Elite",
+                partner_id=seeded_partners["CITIBANK"].id,
+                product_code="WHOLE_LIFE",
+                target_mail_volume=20000,
+                budget_usd=13000.0,
+                cost_per_piece_usd=0.65,
+                control_holdout_pct=5.0,
+                allowed_states=["IL", "TX", "NY", "VA", "NC", "GA", "AZ"],
+                status=CampaignStatusEnum.ACTIVE,
+                created_by_user_id=admin.id,
+            ),
+        ]
+        db.add_all(campaigns)
+        db.commit()
+
+        # Execute 3 realistic Demo Jobs (Wave 1, Wave 2 pooled, and 1 NEEDS_REVIEW breach)
+        demo_jobs = [
+            (
+                seeded_partners["JPMORGAN"].id,
+                "CAMP2026_Q4",
+                "TERM_LIFE",
+                "jpmorgan_q4_wave1.csv",
+                (
+                    "ID,FNAME,LNAME,ADDR1,CITY,ST,ZIP,DOB\n"
+                    "JP101,Michael,Carter,123 North Main Street Apartment 4B,Springfield,IL,62701,1982-04-15\n"
+                    "JP102,Sarah,Jenkins,789 Pine Road,Los Angeles,CA,90028,1986-09-22\n"
+                    "JP103,Daniel,Brooks,1450 Lake Shore Drive Apartment 12C,Seattle,WA,98101,1979-11-08\n"
+                    "JP104,Emily,Watson,123 N Main St Apt 4B,Richmond,VA,23219,1990-02-14\n"
+                    "JP105,Kevin,Turner,789 Pine Rd,Denver,CO,80202,1984-07-30\n"
+                ).encode("utf-8"),
+            ),
+            (
+                seeded_partners["JPMORGAN"].id,
+                "CAMP2026_Q4",
+                "TERM_LIFE",
+                "jpmorgan_q4_wave2_hygiene.csv",
+                (
+                    "ID,FNAME,LNAME,ADDR1,CITY,ST,ZIP,DOB\n"
+                    "JP101,Michael,Carter,123 North Main Street Apartment 4B,Springfield,IL,62701,1982-04-15\n"
+                    "JP202,Rachel,Adams,1450 Lake Shore Dr Apt 12C,Phoenix,AZ,85004,1975-03-19\n"
+                    "JP203,Brian,Foster,123 North Main Street Apartment 4B,Atlanta,GA,30303,1988-12-05\n"
+                    "JP204,Laura,Foster,123 N Main St Apt 4B,Atlanta,GA,30303,1989-01-10\n"
+                    "JP205,Mary,Jones,789 Pine Road,Chicago,IL,60601,1985-03-15\n"
+                ).encode("utf-8"),
+            ),
+            (
+                seeded_partners["BOFA"].id,
+                "BOFA_AUTO_Q1",
+                "AUTO_INSURANCE",
+                "bofa_auto_dirty_review.csv",
+                (
+                    "ID,FNAME,LNAME,ADDR1,CITY,ST,ZIP,DOB\n"
+                    "BA101,Megan,Bennett,123 N Main St Apt 4B,Austin,TX,78701,1985-01-17\n"
+                    "BA102,Andrew,Coleman,789 Pine Rd,Columbus,OH,43215,1980-10-03\n"
+                    "BA103,Bad,ZipUser,100 Main St,Chicago,IL,ABCDE,1988-04-10\n"
+                    "BA104,Young,Lead,789 Pine Rd,Denver,CO,80202,2016-01-01\n"
+                ).encode("utf-8"),
+            ),
+        ]
+        for pid, ccode, pcode, fname, raw_b in demo_jobs:
+            run_obj = create_run_from_bytes(
+                db,
+                partner_id=pid,
+                campaign_code=ccode,
+                product_code=pcode,
+                file_name=fname,
+                file_format="csv",
+                received_date=date.today(),
+                raw_bytes=raw_b,
+                actor=admin,
+            )
+            execute_pipeline_for_run(db, run=run_obj, actor=admin)
+
         print(
-            f"POPULATE_OK: CASS={len(cass_rows)}, NCOA={len(ncoa_rows)}, "
+            f"POPULATE_OK: Banks=5, Campaigns={len(campaigns)}, Jobs={len(demo_jobs)}, "
+            f"CASS={len(cass_rows)}, NCOA={len(ncoa_rows)}, "
             f"Acxiom={len(acxiom_feeds)}, CRM={len(crm_feeds)}, Exclusions={len(exclusions)}"
         )
     finally:

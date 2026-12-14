@@ -26,6 +26,7 @@ class RunResponse(BaseModel):
 
     id: int
     partner_id: int
+    campaign_id: int | None = None
     campaign_code: str
     product_code: str
     file_name: str
@@ -73,6 +74,7 @@ class RecordLineageResponse(BaseModel):
     ncoa_updated: bool
     final_status: str
     reason_code: str | None
+    reason_explanation: str | None = None
     propensity_score: float | None
     decile: int | None
     key_code: str | None

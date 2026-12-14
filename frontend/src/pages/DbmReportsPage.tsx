@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { apiRequest } from '../api/client'
 import { Button, Card, EmptyState, StatCard, StatusBadge, useToast } from '../components/ui'
 import { canVerifyDbmReport } from '../config/rbac'
+import { explainReasonCode } from '../config/reasonCodes'
 import { useAuth } from '../context/AuthContext'
 
 interface StageBreakdown {
@@ -56,23 +57,59 @@ interface RecordPrediction {
   zip5: string | null
   final_status: string
   reject_reason_code: string | null
+  reject_reason_explanation?: string | null
   propensity_score: number | null
   decile: number | null
   conversion_probability: number
   likely_to_convert: boolean
   conversion_tier: string
   ai_rationale: string
+  ml_probability?: number | null
+  ml_likely?: boolean | null
+  ml_reason?: string | null
+}
+
+interface ExperimentalMlSummary {
+  available?: boolean
+  model_name?: string
+  threshold_pct?: number
+  evaluated_count?: number
+  likely_count?: number
+  status_note?: string
+  state_breakdown?: Array<{
+    state: string
+    count: number
+    likely_count: number
+    avg_prob_pct: number
+  }>
 }
 
 interface DbmReportDetail extends DbmReportSummary {
   record_predictions: RecordPrediction[]
+  experimental_ml_summary?: ExperimentalMlSummary
 }
+
+interface StateExclusionItem {
+  id: number
+  product_code: string
+  excluded_state: string
+  reason: string
+  is_active: boolean
+}
+
+const US_STATE_CODES = [
+  'AL','AK','AZ','AR','CA','CO','CT','DE','DC','FL','GA','HI','ID','IL','IN','IA','KS','KY','LA','ME',
+  'MD','MA','MI','MN','MS','MO','MT','NE','NV','NH','NJ','NM','NY','NC','ND','OH','OK','OR','PA','RI',
+  'SC','SD','TN','TX','UT','VT','VA','WA','WV','WI','WY',
+]
 
 export function DbmReportsPage() {
   const { user } = useAuth()
   const { notify } = useToast()
   const [reports, setReports] = useState<DbmReportSummary[]>([])
   const [selected, setSelected] = useState<DbmReportDetail | null>(null)
+  const [exclusions, setExclusions] = useState<StateExclusionItem[]>([])
+  const [aiFilter, setAiFilter] = useState<'ALL' | 'LIKELY' | 'UNLIKELY' | 'EXCLUDED'>('ALL')
   const [notes, setNotes] = useState('')
   const [loading, setLoading] = useState(true)
   const detailRef = useRef<HTMLDivElement | null>(null)
@@ -87,6 +124,9 @@ export function DbmReportsPage() {
         }
       })
       .finally(() => setLoading(false))
+    apiRequest<StateExclusionItem[]>('/api/v1/suppression/exclusions')
+      .then((ex) => setExclusions(ex.filter((item) => item.is_active)))
+      .catch(() => setExclusions([]))
   }
 
   function openDetail(runId: number, scroll = true) {
@@ -275,7 +315,64 @@ export function DbmReportsPage() {
             )}
           </Card>
 
-          <Card title={`AI Conversion Propensity Engine — Record Forecast (Run #${selected.run_id})`}>
+          <Card
+            title={`AI Conversion Propensity Engine — Likely vs. Unlikely (Run #${selected.run_id})`}
+            action={
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {(['ALL', 'LIKELY', 'UNLIKELY', 'EXCLUDED'] as const).map((tab) => (
+                  <Button
+                    key={tab}
+                    size="sm"
+                    variant={aiFilter === tab ? 'primary' : 'secondary'}
+                    onClick={() => setAiFilter(tab)}
+                  >
+                    {tab === 'ALL' && `All (${selected.record_predictions.length})`}
+                    {tab === 'LIKELY' &&
+                      `Likely (${selected.record_predictions.filter((r) => r.likely_to_convert).length})`}
+                    {tab === 'UNLIKELY' &&
+                      `Unlikely (${selected.record_predictions.filter((r) => !r.likely_to_convert && r.conversion_tier !== 'EXCLUDED').length})`}
+                    {tab === 'EXCLUDED' &&
+                      `Excluded (${selected.record_predictions.filter((r) => r.conversion_tier === 'EXCLUDED').length})`}
+                  </Button>
+                ))}
+              </div>
+            }
+          >
+            <div
+              style={{
+                display: 'flex',
+                gap: 16,
+                flexWrap: 'wrap',
+                padding: '10px 14px',
+                marginBottom: 14,
+                borderRadius: 'var(--radius-md)',
+                backgroundColor: 'var(--color-bg)',
+                border: '1px solid var(--color-border)',
+                fontSize: 13,
+              }}
+            >
+              <span>
+                <strong>Likely Converters:</strong>{' '}
+                <span style={{ color: 'var(--color-success)', fontWeight: 700 }}>
+                  {selected.ai_conversion_summary?.likely_converters ?? 0}
+                </span>
+              </span>
+              <span>
+                <strong>Unlikely (Mailable):</strong>{' '}
+                <span style={{ color: 'var(--color-warning)', fontWeight: 700 }}>
+                  {selected.ai_conversion_summary?.unlikely_converters ?? 0}
+                </span>
+              </span>
+              <span>
+                <strong>Predicted Rate:</strong>{' '}
+                {selected.ai_conversion_summary?.predicted_conversion_rate_pct ?? 0}%
+              </span>
+              <span style={{ color: 'var(--color-text-secondary)' }}>
+                Tiers: HIGH={selected.ai_conversion_summary?.high_tier_count ?? 0} · MEDIUM=
+                {selected.ai_conversion_summary?.medium_tier_count ?? 0} · LOW=
+                {selected.ai_conversion_summary?.low_tier_count ?? 0}
+              </span>
+            </div>
             <div className="mf-table-wrap">
               <table className="mf-table">
                 <thead>
@@ -291,7 +388,14 @@ export function DbmReportsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {selected.record_predictions.map((rec) => (
+                  {selected.record_predictions
+                    .filter((rec) => {
+                      if (aiFilter === 'LIKELY') return rec.likely_to_convert
+                      if (aiFilter === 'UNLIKELY') return !rec.likely_to_convert && rec.conversion_tier !== 'EXCLUDED'
+                      if (aiFilter === 'EXCLUDED') return rec.conversion_tier === 'EXCLUDED'
+                      return true
+                    })
+                    .map((rec) => (
                     <tr key={rec.source_row_id}>
                       <td>#{rec.source_row_id}</td>
                       <td>{`${rec.first_name || ''} ${rec.last_name || ''}`.trim() || rec.external_customer_id || '—'}</td>
@@ -301,7 +405,12 @@ export function DbmReportsPage() {
                       <td>
                         <StatusBadge status={rec.final_status} />
                         {rec.reject_reason_code && (
-                          <div style={{ fontSize: 11, color: 'var(--color-danger)' }}>{rec.reject_reason_code}</div>
+                          <div style={{ fontSize: 11, color: 'var(--color-danger)', marginTop: 2 }}>
+                            <strong>{rec.reject_reason_code}</strong>
+                            <div style={{ color: 'var(--color-text-secondary)' }}>
+                              {rec.reject_reason_explanation || explainReasonCode(rec.reject_reason_code)}
+                            </div>
+                          </div>
                         )}
                       </td>
                       <td>
@@ -317,6 +426,155 @@ export function DbmReportsPage() {
                       <td>{(rec.conversion_probability * 100).toFixed(1)}%</td>
                       <td><StatusBadge status={rec.conversion_tier} /></td>
                       <td style={{ fontSize: 12, maxWidth: 280 }}>{rec.ai_rationale}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+
+          <Card
+            title="Experimental US-State ML Engine (Beta — Separate Model)"
+            action={<StatusBadge status={selected.experimental_ml_summary?.available ? 'ACTIVE' : 'PENDING'} />}
+          >
+            <div
+              style={{
+                padding: '10px 14px',
+                marginBottom: 16,
+                borderRadius: 'var(--radius-md)',
+                backgroundColor: 'var(--color-info-bg)',
+                border: '1px solid var(--color-border)',
+                fontSize: 12,
+                color: 'var(--color-navy)',
+              }}
+            >
+              <strong>Transparency Notice:</strong>{' '}
+              {selected.experimental_ml_summary?.status_note ||
+                'Separate trained HistGradientBoosting model running on MarketFlow Age & US State; not yet calibrated on LBG historical conversion outcomes.'}
+            </div>
+
+            {selected.experimental_ml_summary?.state_breakdown &&
+              selected.experimental_ml_summary.state_breakdown.length > 0 && (
+                <div style={{ marginBottom: 16 }}>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-text-secondary)', marginBottom: 8 }}>
+                    US State-by-State ML Forecast (Threshold &ge; {selected.experimental_ml_summary.threshold_pct ?? 25}%)
+                  </div>
+                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+                    {selected.experimental_ml_summary.state_breakdown.map((st) => (
+                      <div
+                        key={st.state}
+                        style={{
+                          padding: '8px 12px',
+                          borderRadius: 'var(--radius-sm)',
+                          border: '1px solid var(--color-border)',
+                          backgroundColor: 'var(--color-bg)',
+                          fontSize: 12,
+                        }}
+                      >
+                        <strong>{st.state}</strong>: {st.avg_prob_pct}% avg ({st.likely_count}/{st.count} likely)
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+            {/* 50-State + DC Compliance & ML Propensity Heatmap */}
+            <div style={{ marginBottom: 16 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                <div style={{ fontSize: 12, fontWeight: 600, color: 'var(--color-text-secondary)' }}>
+                  US State Compliance &amp; ML Propensity Heatmap (50 States + DC)
+                </div>
+                <div style={{ display: 'flex', gap: 12, fontSize: 11, color: 'var(--color-text-secondary)' }}>
+                  <span><strong style={{ color: '#166534' }}>●</strong> High Propensity (&ge;{selected.experimental_ml_summary?.threshold_pct ?? 25}%)</span>
+                  <span><strong style={{ color: '#92400E' }}>●</strong> Low Propensity</span>
+                  <span><strong style={{ color: '#991B1B' }}>●</strong> Regulatory Excluded</span>
+                  <span><strong style={{ color: '#64748B' }}>●</strong> Not in Batch</span>
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(56px, 1fr))', gap: 6 }}>
+                {US_STATE_CODES.map((stCode) => {
+                  const mlItem = selected.experimental_ml_summary?.state_breakdown?.find((x) => x.state === stCode)
+                  const exclItems = exclusions.filter((e) => e.excluded_state.toUpperCase() === stCode)
+                  const threshold = selected.experimental_ml_summary?.threshold_pct ?? 25
+                  let bg = '#F8FAFC'
+                  let fg = '#64748B'
+                  let border = '#E2E8F0'
+                  if (exclItems.length > 0) {
+                    bg = '#FEE2E2'
+                    fg = '#991B1B'
+                    border = '#FCA5A5'
+                  } else if (mlItem) {
+                    if (mlItem.avg_prob_pct >= threshold) {
+                      bg = '#DCFCE7'
+                      fg = '#166534'
+                      border = '#86EFAC'
+                    } else {
+                      bg = '#FEF3C7'
+                      fg = '#92400E'
+                      border = '#FCD34D'
+                    }
+                  }
+                  const tooltipParts = [
+                    `${stCode}`,
+                    mlItem ? `ML Avg: ${mlItem.avg_prob_pct}% (${mlItem.likely_count}/${mlItem.count} likely)` : 'No mailable records in batch',
+                    exclItems.length > 0 ? `Excluded: ${exclItems.map((e) => `${e.product_code} — ${e.reason}`).join('; ')}` : '',
+                  ].filter(Boolean)
+                  return (
+                    <div
+                      key={stCode}
+                      title={tooltipParts.join(' · ')}
+                      style={{
+                        padding: '6px 4px',
+                        borderRadius: 6,
+                        border: `1px solid ${border}`,
+                        backgroundColor: bg,
+                        color: fg,
+                        textAlign: 'center',
+                        fontSize: 11,
+                        fontWeight: 700,
+                        cursor: 'default',
+                      }}
+                    >
+                      <div>{stCode}</div>
+                      <div style={{ fontSize: 10, fontWeight: 500 }}>
+                        {exclItems.length > 0 ? 'EXCL' : mlItem ? `${mlItem.avg_prob_pct}%` : '—'}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+
+            <div className="mf-table-wrap">
+              <table className="mf-table">
+                <thead>
+                  <tr>
+                    <th>Row</th>
+                    <th>Customer</th>
+                    <th>US State</th>
+                    <th>ML Prob %</th>
+                    <th>ML Prediction</th>
+                    <th>Model Reason &amp; Caveat</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selected.record_predictions.map((rec) => (
+                    <tr key={`ml-${rec.source_row_id}`}>
+                      <td>#{rec.source_row_id}</td>
+                      <td>{`${rec.first_name || ''} ${rec.last_name || ''}`.trim() || rec.external_customer_id || '—'}</td>
+                      <td style={{ fontWeight: 600 }}>{rec.state || '—'}</td>
+                      <td>{rec.ml_probability != null ? `${(rec.ml_probability * 100).toFixed(1)}%` : '—'}</td>
+                      <td>
+                        <span
+                          style={{
+                            fontWeight: 700,
+                            color: rec.ml_likely ? 'var(--color-success)' : 'var(--color-text-secondary)',
+                          }}
+                        >
+                          {rec.ml_likely ? 'YES (Likely)' : 'NO (Unlikely)'}
+                        </span>
+                      </td>
+                      <td style={{ fontSize: 12, maxWidth: 340 }}>{rec.ml_reason || '—'}</td>
                     </tr>
                   ))}
                 </tbody>

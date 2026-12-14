@@ -19,6 +19,7 @@ from app.models.suppression import (
 )
 from app.models.user import RoleEnum, User
 from app.schemas.reference import (
+    StateProductExclusionBulkCreate,
     StateProductExclusionCreate,
     StateProductExclusionResponse,
     SuppressionEntryItem,
@@ -369,6 +370,7 @@ def create_state_product_exclusion(
         product_code=payload.product_code.upper(),
         excluded_state=payload.excluded_state.upper(),
         reason=payload.reason,
+        valid_until=payload.valid_until,
         created_by_user_id=current_user.id,
     )
     db.add(excl)
@@ -379,11 +381,93 @@ def create_state_product_exclusion(
         action="STATE_EXCLUSION_CREATED",
         entity_type="state_product_exclusion",
         entity_id=excl.id,
-        new_value={"product_code": excl.product_code, "excluded_state": excl.excluded_state},
+        new_value={
+            "product_code": excl.product_code,
+            "excluded_state": excl.excluded_state,
+            "valid_until": excl.valid_until.isoformat() if excl.valid_until else None,
+        },
     )
     db.commit()
     db.refresh(excl)
     return excl
+
+
+@router.post(
+    "/exclusions/bulk",
+    response_model=list[StateProductExclusionResponse],
+    status_code=status.HTTP_201_CREATED,
+)
+def bulk_upsert_state_product_exclusions(
+    payload: StateProductExclusionBulkCreate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS)),
+) -> list[StateProductExclusion]:
+    """Create or update regulatory exclusions for multiple US states at once."""
+    prod = payload.product_code.upper().strip()
+    states = sorted({s.upper().strip() for s in payload.excluded_states if len(s.strip()) == 2})
+    if not states:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Select at least one valid 2-letter US state")
+
+    saved: list[StateProductExclusion] = []
+    for st in states:
+        existing = (
+            db.query(StateProductExclusion)
+            .filter(
+                StateProductExclusion.product_code == prod,
+                StateProductExclusion.excluded_state == st,
+            )
+            .first()
+        )
+        if existing:
+            existing.reason = payload.reason
+            existing.valid_until = payload.valid_until
+            existing.is_active = True
+            saved.append(existing)
+        else:
+            excl = StateProductExclusion(
+                product_code=prod,
+                excluded_state=st,
+                reason=payload.reason,
+                valid_until=payload.valid_until,
+                created_by_user_id=current_user.id,
+            )
+            db.add(excl)
+            saved.append(excl)
+    db.flush()
+    log_audit_event(
+        db,
+        actor=current_user,
+        action="STATE_EXCLUSIONS_BULK_SAVED",
+        entity_type="state_product_exclusion",
+        entity_id=saved[0].id,
+        new_value={"product_code": prod, "states": states, "count": len(states)},
+    )
+    db.commit()
+    for item in saved:
+        db.refresh(item)
+    return saved
+
+
+@router.delete("/exclusions/{exclusion_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_state_product_exclusion(
+    exclusion_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS)),
+) -> None:
+    """Remove a state/product regulatory exclusion rule."""
+    excl = db.query(StateProductExclusion).filter(StateProductExclusion.id == exclusion_id).first()
+    if excl is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="State exclusion not found")
+    log_audit_event(
+        db,
+        actor=current_user,
+        action="STATE_EXCLUSION_DELETED",
+        entity_type="state_product_exclusion",
+        entity_id=excl.id,
+        old_value={"product_code": excl.product_code, "excluded_state": excl.excluded_state},
+    )
+    db.delete(excl)
+    db.commit()
 
 
 @router.get("/exclusions", response_model=list[StateProductExclusionResponse])
@@ -394,4 +478,9 @@ def list_state_product_exclusions(
     ),
 ) -> list[StateProductExclusion]:
     """List all active state/product regulatory exclusions."""
-    return db.query(StateProductExclusion).order_by(StateProductExclusion.id).all()
+    return (
+        db.query(StateProductExclusion)
+        .filter(StateProductExclusion.is_active.is_(True))
+        .order_by(StateProductExclusion.id)
+        .all()
+    )

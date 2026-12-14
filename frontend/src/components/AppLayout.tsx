@@ -3,21 +3,30 @@ import { NavLink, useLocation } from 'react-router-dom'
 import {
   Activity,
   BarChart3,
+  Blocks,
   Building2,
   CheckSquare,
+  FileCheck2,
+  GitBranch,
   LayoutDashboard,
   LogOut,
   Menu,
+  Megaphone,
   ShieldBan,
   Sliders,
   UploadCloud,
 } from 'lucide-react'
 import { canAccessRoute } from '../config/rbac'
 import { useAuth } from '../context/AuthContext'
+import { BrandLogo } from './BrandLogo'
 
 const NAV_ITEMS = [
   { to: '/', label: 'Jobs Overview', icon: LayoutDashboard },
+  { to: '/intake', label: 'File Intake', icon: FileCheck2 },
   { to: '/upload', label: 'New Job', icon: UploadCloud },
+  { to: '/pipeline-designer', label: 'Pipeline Designer', icon: GitBranch },
+  { to: '/widgets', label: 'Widget Registry', icon: Blocks },
+  { to: '/campaigns', label: 'Campaigns', icon: Megaphone },
   { to: '/dbm-reports', label: 'DBM Reports', icon: BarChart3 },
   { to: '/approvals', label: 'Approvals', icon: CheckSquare },
   { to: '/suppression', label: 'Suppression', icon: ShieldBan },
@@ -59,9 +68,12 @@ export function AppLayout({ children }: { children: ReactNode }) {
           }}
         >
           {!collapsed && (
-            <div>
-              <div style={{ fontWeight: 700, fontSize: 16, letterSpacing: '-0.01em' }}>MarketFlow</div>
-              <div style={{ fontSize: 11, color: '#94a3b8' }}>LBG Direct Mail Platform</div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <BrandLogo size={32} variant="dark" />
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 16, letterSpacing: '-0.01em' }}>MarketFlow</div>
+                <div style={{ fontSize: 11, color: '#94a3b8' }}>LBG Direct Mail Platform</div>
+              </div>
             </div>
           )}
           <button

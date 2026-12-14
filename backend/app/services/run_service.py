@@ -1,15 +1,20 @@
+import csv
+import inspect
 import io
+import re
 from datetime import date, datetime, timezone
 from typing import Any
 
 import polars as pl
 from fastapi import HTTPException, status
+from sqlalchemy import func, text
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.config import get_settings
-from app.core.pii import encrypt_pii, format_pii_record
+from app.core.pii import decrypt_pii, encrypt_pii, format_pii_record
 from app.db.session import open_acxiom_session
 from app.models.approval import ApprovalTypeEnum
+from app.models.campaign import Campaign, CampaignMailedPool
 from app.models.dbm import DbmJobReport, DbmVerificationStatusEnum
 from app.models.partner import Partner, PartnerLayout
 from app.models.reference import (
@@ -35,6 +40,14 @@ from app.models.suppression import (
     SuppressionStatusEnum,
 )
 from app.models.user import User
+from app.models.widgets import (
+    MediaOfferLink,
+    PartnerPipeline,
+    SeedDecoyAddress,
+    WidgetDefinition,
+    WidgetExecutionModeEnum,
+    WidgetStatusEnum,
+)
 from app.pipeline.engine import (
     IntakeError,
     evaluate_step_tolerance,
@@ -46,12 +59,14 @@ from app.pipeline.engine import (
     step_suppress,
     step_validate,
 )
+from app.pipeline.reason_codes import explain_reason_code
 from app.services.ai_propensity_service import predict_record_conversion, summarize_run_ai_propensity
 from app.services.approval_service import create_approval_request
 from app.services.audit_service import log_audit_event
 from app.services.notification_service import notify_dbm_and_partner
 from app.services.rules_service import DEFAULT_RULE_CONFIG, resolve_effective_rule_set
 from app.services.storage import StorageBackend, compute_sha256, get_storage_backend
+from app.services.widget_service import get_effective_pipeline_for_partner, get_partner_csi_map
 
 
 def _load_active_address_ref_df(db: Session) -> pl.DataFrame:
@@ -194,7 +209,9 @@ def _load_active_suppression_map(
     return supp_map
 
 
-def _load_excluded_states(db: Session, product_code: str) -> set[str]:
+def _load_excluded_states(
+    db: Session, product_code: str, as_of_date: date | None = None
+) -> set[str]:
     rows = (
         db.query(StateProductExclusion)
         .filter(
@@ -203,7 +220,12 @@ def _load_excluded_states(db: Session, product_code: str) -> set[str]:
         )
         .all()
     )
-    return {r.excluded_state.upper() for r in rows}
+    check_date = as_of_date or date.today()
+    return {
+        r.excluded_state.upper()
+        for r in rows
+        if r.valid_until is None or r.valid_until >= check_date
+    }
 
 
 def _record_step_metric(
@@ -245,6 +267,81 @@ def _record_step_metric(
     return tol_status_str == "STOP"
 
 
+def _persist_lineage_rows(db: Session, run: Run, df: pl.DataFrame) -> None:
+    """Persist or refresh record-level lineage (supports both completed and mid-pipeline paused runs)."""
+    db.query(RecordLineage).filter(RecordLineage.run_id == run.id).delete()
+    sample_df = df.head(5000)
+    lineage_rows: list[RecordLineage] = []
+    for r in sample_df.iter_rows(named=True):
+        reason_code = r.get("_reason_code")
+        final_status = str(r.get("final_status") or r.get("_status") or "ACTIVE")
+        trail = [
+            {
+                "step": "intake",
+                "status": "PASSED",
+                "detail": f"row {r['source_row_id']} mapped",
+                "raw_address": r.get("address_line_1"),
+                "raw_city": r.get("city"),
+                "raw_state": r.get("state"),
+                "raw_zip": r.get("zip"),
+            },
+            {
+                "step": "validation",
+                "status": "REJECTED" if (reason_code or "").startswith("VAL_") else "PASSED",
+                "reason": reason_code if (reason_code or "").startswith("VAL_") else None,
+            },
+            {
+                "step": "postal_cass",
+                "status": r.get("dpv_status") or "pending",
+                "zip5": r.get("zip5"),
+                "zip4": r.get("zip4"),
+                "std_address": r.get("std_address_line_1"),
+                "std_city": r.get("std_city"),
+                "std_state": r.get("std_state"),
+                "cass_changed": bool(r.get("_std_changed")),
+            },
+            {
+                "step": "postal_ncoa",
+                "status": "MOVED" if r.get("ncoa_updated") else "UNCHANGED",
+                "old_address": r.get("old_address_line_1"),
+                "new_address": r.get("std_address_line_1"),
+            },
+            {
+                "step": "final",
+                "status": final_status,
+                "reason": reason_code,
+                "reason_explanation": explain_reason_code(reason_code),
+                "key_code": r.get("key_code"),
+            },
+        ]
+        lineage_rows.append(
+            RecordLineage(
+                run_id=run.id,
+                partner_id=run.partner_id,
+                source_row_id=int(r["source_row_id"]),
+                external_customer_id=r.get("external_customer_id"),
+                encrypted_first_name=encrypt_pii(r.get("std_first_name") or r.get("first_name")),
+                encrypted_last_name=encrypt_pii(r.get("std_last_name") or r.get("last_name")),
+                encrypted_address_1=encrypt_pii(r.get("std_address_line_1") or r.get("address_line_1")),
+                encrypted_dob=encrypt_pii(r.get("dob")),
+                city=r.get("std_city") or r.get("city"),
+                state=r.get("std_state") or r.get("state"),
+                zip5=r.get("zip5"),
+                zip4=r.get("zip4"),
+                dpv_status=r.get("dpv_status"),
+                ncoa_updated=bool(r.get("ncoa_updated")),
+                final_status=final_status,
+                reason_code=reason_code,
+                propensity_score=r.get("propensity_score"),
+                decile=r.get("decile"),
+                key_code=r.get("key_code"),
+                step_trail=trail,
+            )
+        )
+    if lineage_rows:
+        db.add_all(lineage_rows)
+
+
 def _persist_outputs_and_lineage(
     db: Session,
     *,
@@ -271,20 +368,33 @@ def _persist_outputs_and_lineage(
             "key_code",
         ]
     )
-    rejects_df = df.filter(pl.col("final_status") != "MAILABLE").select(
-        [
-            "source_row_id",
-            "external_customer_id",
-            "first_name",
-            "last_name",
-            "address_line_1",
-            "city",
-            "state",
-            "zip",
-            "final_status",
-            "_reason_code",
-        ]
-    ).rename({"_reason_code": "reason_code"})
+    rejects_df = (
+        df.filter(pl.col("final_status") != "MAILABLE")
+        .with_columns((pl.col("source_row_id") + 1).alias("csv_line"))
+        .select(
+            [
+                "source_row_id",
+                "csv_line",
+                "external_customer_id",
+                "first_name",
+                "last_name",
+                "address_line_1",
+                "std_address_line_1",
+                "city",
+                "state",
+                "zip",
+                "dpv_status",
+                "final_status",
+                "_reason_code",
+            ]
+        )
+        .rename({"_reason_code": "reason_code"})
+        .with_columns(
+            pl.col("reason_code")
+            .map_elements(lambda c: explain_reason_code(c) or "", return_dtype=pl.Utf8)
+            .alias("reason_explanation")
+        )
+    )
 
     mail_key = f"runs/{run.partner_id}/{run.id}/final_mail_file.csv"
     rejects_key = f"runs/{run.partner_id}/{run.id}/rejects_with_reasons.csv"
@@ -303,59 +413,227 @@ def _persist_outputs_and_lineage(
     run.completed_at = datetime.now(timezone.utc)
 
     # Persist record-level lineage (cap DB rows at 5,000 for 1M+ scalability)
-    sample_df = df.head(5000)
-    lineage_rows: list[RecordLineage] = []
-    for r in sample_df.iter_rows(named=True):
-        trail = [
-            {"step": "intake", "status": "PASSED", "detail": f"row {r['source_row_id']} mapped"},
-            {
-                "step": "validation",
-                "status": "REJECTED" if (r.get("_reason_code") or "").startswith("VAL_") else "PASSED",
-                "reason": r.get("_reason_code") if (r.get("_reason_code") or "").startswith("VAL_") else None,
-            },
-            {
-                "step": "postal_cass",
-                "status": r.get("dpv_status"),
-                "zip4": r.get("zip4"),
-            },
-            {
-                "step": "postal_ncoa",
-                "status": "MOVED" if r.get("ncoa_updated") else "UNCHANGED",
-                "old_address": r.get("old_address_line_1"),
-                "new_address": r.get("std_address_line_1"),
-            },
-            {
-                "step": "final",
-                "status": r.get("final_status"),
-                "reason": r.get("_reason_code"),
-                "key_code": r.get("key_code"),
-            },
-        ]
-        lineage_rows.append(
-            RecordLineage(
+    _persist_lineage_rows(db, run, df)
+
+    if run.campaign_id is not None:
+        db.query(CampaignMailedPool).filter(CampaignMailedPool.run_id == run.id).delete()
+        pool_rows = [
+            CampaignMailedPool(
+                campaign_id=run.campaign_id,
                 run_id=run.id,
                 partner_id=run.partner_id,
-                source_row_id=int(r["source_row_id"]),
+                match_key=(
+                    f"{str(r.get('std_first_name') or '').upper().strip()}|"
+                    f"{str(r.get('std_last_name') or '').upper().strip()}|"
+                    f"{str(r.get('std_address_line_1') or '').upper().strip()}|"
+                    f"{str(r.get('zip5') or '').strip()[:5]}"
+                ),
                 external_customer_id=r.get("external_customer_id"),
-                encrypted_first_name=encrypt_pii(r.get("std_first_name") or r.get("first_name")),
-                encrypted_last_name=encrypt_pii(r.get("std_last_name") or r.get("last_name")),
-                encrypted_address_1=encrypt_pii(r.get("std_address_line_1") or r.get("address_line_1")),
-                encrypted_dob=encrypt_pii(r.get("dob")),
-                city=r.get("std_city") or r.get("city"),
-                state=r.get("std_state") or r.get("state"),
-                zip5=r.get("zip5"),
+                std_first_name=str(r.get("std_first_name") or ""),
+                std_last_name=str(r.get("std_last_name") or ""),
+                std_address_line_1=str(r.get("std_address_line_1") or ""),
+                std_city=str(r.get("std_city") or ""),
+                std_state=str(r.get("std_state") or ""),
+                zip5=str(r.get("zip5") or ""),
                 zip4=r.get("zip4"),
-                dpv_status=r.get("dpv_status"),
-                ncoa_updated=bool(r.get("ncoa_updated")),
-                final_status=str(r["final_status"]),
-                reason_code=r.get("_reason_code"),
                 propensity_score=r.get("propensity_score"),
                 decile=r.get("decile"),
                 key_code=r.get("key_code"),
-                step_trail=trail,
             )
+            for r in mail_df.iter_rows(named=True)
+        ]
+        if pool_rows:
+            db.add_all(pool_rows)
+
+
+_CHECKPOINT_ORDER = {
+    "intake": 1,
+    "validation": 2,
+    "postal_cass": 3,
+    "postal_ncoa": 4,
+    "deduplication": 5,
+    "suppression": 6,
+}
+
+
+def _checkpoint_key(run: Run, step_name: str) -> str:
+    return f"checkpoints/{run.partner_id}/{run.id}/{step_name}.parquet"
+
+
+def _save_parquet_checkpoint(
+    store: StorageBackend, bucket: str, run: Run, step_name: str, df: pl.DataFrame
+) -> None:
+    buf = io.BytesIO()
+    df.write_parquet(buf)
+    store.put_bytes(bucket, _checkpoint_key(run, step_name), buf.getvalue(), "application/octet-stream")
+
+
+def _load_latest_checkpoint(
+    store: StorageBackend, bucket: str, run: Run, max_step_order: int
+) -> tuple[str | None, pl.DataFrame | None]:
+    for step_name in reversed(list(_CHECKPOINT_ORDER.keys())):
+        if _CHECKPOINT_ORDER[step_name] > max_step_order:
+            continue
+        try:
+            raw = store.get_bytes(bucket, _checkpoint_key(run, step_name))
+            return step_name, pl.read_parquet(io.BytesIO(raw))
+        except Exception:
+            continue
+    return None, None
+
+
+def _resolve_run_pipeline(db: Session, run: Run) -> PartnerPipeline | None:
+    """Return the explicitly selected PartnerPipeline for this run, or the partner's active published pipeline."""
+    if getattr(run, "pipeline_id", None):
+        selected = (
+            db.query(PartnerPipeline)
+            .filter(
+                PartnerPipeline.id == run.pipeline_id,
+                (PartnerPipeline.partner_id == run.partner_id) | (PartnerPipeline.partner_id.is_(None)),
+            )
+            .first()
         )
-    db.add_all(lineage_rows)
+        if selected is not None:
+            return selected
+    return get_effective_pipeline_for_partner(db, run.partner_id)
+
+
+def _run_custom_widgets_for_stage(
+    db: Session,
+    *,
+    df: pl.DataFrame,
+    stage_num: int,
+    custom_by_stage: dict[int, list[WidgetDefinition]],
+    enabled_widgets: dict[str, dict[str, Any]],
+    csi_flags: dict[str, Any],
+    run: Run,
+) -> tuple[pl.DataFrame, dict[str, int]]:
+    """Execute enabled custom PYTHON/SQL widgets assigned to stage_num and return newly added rejection counts."""
+    widgets = custom_by_stage.get(stage_num) or []
+    if not widgets:
+        return df, {}
+
+    def _safe_import(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name in {"polars", "re", "math", "datetime"}:
+            return __import__(name, *args, **kwargs)
+        raise ImportError(f"Module '{name}' is not permitted in custom widgets")
+
+    status_col = "final_status" if "final_status" in df.columns else "_status"
+    before_rejected_ids: set[int] = set()
+    if "source_row_id" in df.columns and status_col in df.columns:
+        before_rejected_ids = set(
+            df.filter(pl.col(status_col) != ("MAILABLE" if status_col == "final_status" else "ACTIVE"))[
+                "source_row_id"
+            ].to_list()
+        )
+
+    for cw in widgets:
+        merged_settings = {**(cw.default_settings_json or {}), **(enabled_widgets.get(cw.key) or {})}
+        if cw.execution_mode == WidgetExecutionModeEnum.PYTHON:
+            ns: dict[str, Any] = {
+                "pl": pl,
+                "__builtins__": {
+                    "__import__": _safe_import,
+                    "len": len,
+                    "int": int,
+                    "str": str,
+                    "float": float,
+                    "bool": bool,
+                    "min": min,
+                    "max": max,
+                    "dict": dict,
+                    "list": list,
+                    "set": set,
+                    "tuple": tuple,
+                    "range": range,
+                    "enumerate": enumerate,
+                    "abs": abs,
+                    "round": round,
+                    "isinstance": isinstance,
+                },
+            }
+            exec(compile(cw.custom_code or "", f"widget_{cw.key}", "exec"), ns)
+            fn = ns.get("transform")
+            if callable(fn):
+                sig_len = len(inspect.signature(fn).parameters)
+                df = fn(df, merged_settings, csi_flags) if sig_len >= 3 else fn(df, merged_settings)
+        elif cw.execution_mode == WidgetExecutionModeEnum.SQL:
+            raw_sql = (cw.custom_code or "").strip().rstrip(";")
+            upper_sql = re.sub(r"\s+", " ", raw_sql.upper()).strip()
+            forbidden = ("DROP ", "DELETE ", "TRUNCATE ", "ALTER ", "UPDATE ", "INSERT ", "GRANT ", "REVOKE ")
+            if (upper_sql.startswith("SELECT ") or upper_sql.startswith("WITH ")) and not any(
+                kw in upper_sql for kw in forbidden
+            ):
+                sql_params: dict[str, Any] = {
+                    "partner_id": run.partner_id,
+                    "product_code": (run.product_code or "DEFAULT").upper(),
+                    "campaign_code": (run.campaign_code or "").upper(),
+                }
+                for k, v in merged_settings.items():
+                    if isinstance(v, (str, int, float, bool)) or v is None:
+                        sql_params[k] = v
+                rows = db.execute(text(raw_sql), sql_params).mappings().all()
+                if rows:
+                    first_keys = set(rows[0].keys())
+                    if "external_customer_id" in first_keys and "external_customer_id" in df.columns:
+                        matched_ids = {
+                            str(r["external_customer_id"])
+                            for r in rows
+                            if r.get("external_customer_id") is not None
+                        }
+                        if "suppression_type" in first_keys:
+                            cur_status = "final_status" if "final_status" in df.columns else "_status"
+                            cur_reason = "_reason_code" if "_reason_code" in df.columns else "reason_code"
+                            if cur_status in df.columns and cur_reason in df.columns:
+                                is_hit = (pl.col(cur_status) != "REJECTED") & pl.col(
+                                    "external_customer_id"
+                                ).cast(pl.Utf8).is_in(list(matched_ids))
+                                df = df.with_columns(
+                                    pl.when(is_hit)
+                                    .then(pl.lit("REJECTED"))
+                                    .otherwise(pl.col(cur_status))
+                                    .alias(cur_status),
+                                    pl.when(is_hit)
+                                    .then(pl.lit("CUSTOM_SQL_SUPPRESSION"))
+                                    .otherwise(pl.col(cur_reason).cast(pl.Utf8))
+                                    .alias(cur_reason),
+                                )
+                        else:
+                            df = df.with_columns(
+                                pl.col("external_customer_id")
+                                .cast(pl.Utf8)
+                                .is_in(list(matched_ids))
+                                .alias(f"sql_matched_{cw.key}")
+                            )
+                    elif "zip5" in first_keys and "zip5" in df.columns:
+                        matched_zips = {str(r["zip5"]) for r in rows if r.get("zip5") is not None}
+                        df = df.with_columns(
+                            pl.col("zip5").cast(pl.Utf8).is_in(list(matched_zips)).alias(f"sql_matched_{cw.key}")
+                        )
+
+    new_reasons: dict[str, int] = {}
+    cur_status = "final_status" if "final_status" in df.columns else "_status"
+    cur_reason = "_reason_code" if "_reason_code" in df.columns else "reason_code"
+    if "source_row_id" in df.columns and cur_status in df.columns:
+        newly_rejected = df.filter(
+            (pl.col(cur_status) != ("MAILABLE" if cur_status == "final_status" else "ACTIVE"))
+            & (~pl.col("source_row_id").is_in(list(before_rejected_ids)))
+        )
+        if newly_rejected.height > 0:
+            if cur_reason in newly_rejected.columns:
+                for r in (
+                    newly_rejected.with_columns(
+                        pl.col(cur_reason).fill_null("CUSTOM_WIDGET_REJECTED").cast(pl.Utf8)
+                    )
+                    .group_by(cur_reason)
+                    .len()
+                    .iter_rows(named=True)
+                ):
+                    code = str(r[cur_reason])
+                    new_reasons[code] = new_reasons.get(code, 0) + int(r["len"])
+            else:
+                new_reasons["CUSTOM_WIDGET_REJECTED"] = newly_rejected.height
+    return df, new_reasons
 
 
 def execute_pipeline_for_run(
@@ -365,8 +643,9 @@ def execute_pipeline_for_run(
     actor: User | None,
     storage: StorageBackend | None = None,
     override_stop: bool = False,
+    resume_from_checkpoint: bool = False,
 ) -> Run:
-    """Execute the Polars pipeline for a Run, supporting pause & resume on tolerance breach."""
+    """Execute the Polars pipeline for a Run, supporting pause/resume and Parquet checkpoint retry."""
     store = storage or get_storage_backend()
     settings = get_settings()
 
@@ -393,168 +672,451 @@ def execute_pipeline_for_run(
     cfg = rule_set.config if rule_set else DEFAULT_RULE_CONFIG
     tolerances = rule_set.tolerances if rule_set else []
 
+    active_pipe = _resolve_run_pipeline(db, run)
+    csi_flags = get_partner_csi_map(db, run.partner_id)
+    enabled_widgets: dict[str, dict[str, Any]] = {}
+    node_stage_map: dict[str, int] = {}
+    if active_pipe is not None and active_pipe.nodes_json:
+        for node in active_pipe.nodes_json:
+            wkey = str(node.get("widget_key") or "")
+            if wkey and node.get("enabled", True):
+                enabled_widgets[wkey] = dict(node.get("settings_override") or {})
+                if node.get("stage_number") is not None:
+                    node_stage_map[wkey] = max(1, min(7, int(node["stage_number"])))
+
+    custom_by_stage: dict[int, list[WidgetDefinition]] = {}
+    if active_pipe is not None and enabled_widgets:
+        custom_defs = (
+            db.query(WidgetDefinition)
+            .filter(
+                WidgetDefinition.key.in_(list(enabled_widgets.keys())),
+                WidgetDefinition.execution_mode.in_(
+                    [WidgetExecutionModeEnum.PYTHON, WidgetExecutionModeEnum.SQL]
+                ),
+                WidgetDefinition.status == WidgetStatusEnum.PUBLISHED,
+                WidgetDefinition.custom_code.is_not(None),
+            )
+            .all()
+        )
+        for cw in custom_defs:
+            st_num = node_stage_map.get(cw.key, max(1, min(7, int(cw.stage_number or 7))))
+            custom_by_stage.setdefault(st_num, []).append(cw)
+
+    def _widget_on(key: str) -> bool:
+        return active_pipe is None or not active_pipe.nodes_json or key in enabled_widgets
+
     run.layout_id = layout.id
     run.rule_set_id = rule_set.id if rule_set else None
+    campaign: Campaign | None = None
+    if run.campaign_id is not None:
+        campaign = db.query(Campaign).filter(Campaign.id == run.campaign_id).first()
+    elif run.campaign_code:
+        campaign = (
+            db.query(Campaign)
+            .filter(Campaign.campaign_code == run.campaign_code.upper().strip())
+            .first()
+        )
+        if campaign is not None:
+            run.campaign_id = campaign.id
     run.status = RunStatusEnum.RUNNING
 
-    # Clear prior step metrics if resuming
-    if override_stop:
+    # Clear prior step metrics if resuming from override; if resuming from checkpoint, keep completed steps
+    resumed_step: str | None = None
+    resumed_order = 0
+    df: pl.DataFrame | None = None
+    if resume_from_checkpoint:
+        existing_max_order = max(
+            (
+                m.step_order
+                for m in db.query(RunStepMetric).filter(RunStepMetric.run_id == run.id).all()
+            ),
+            default=0,
+        )
+        resumed_step, df = _load_latest_checkpoint(
+            store, settings.s3_bucket_outputs, run, existing_max_order
+        )
+        if resumed_step is not None and df is not None:
+            resumed_order = _CHECKPOINT_ORDER[resumed_step]
+            db.query(RunStepMetric).filter(
+                RunStepMetric.run_id == run.id,
+                RunStepMetric.step_order > resumed_order,
+            ).delete()
+            db.flush()
+    elif override_stop:
         db.query(RunStepMetric).filter(RunStepMetric.run_id == run.id).delete()
         db.flush()
 
-    raw_bytes = store.get_bytes(settings.s3_bucket_raw, run.raw_storage_key)
+    if resumed_order < 1 or df is None:
+        raw_bytes = store.get_bytes(settings.s3_bucket_raw, run.raw_storage_key)
 
-    # Step 1: Intake & Map
-    try:
-        df = step_intake_and_map(
-            raw_bytes,
-            run.file_format,
-            layout.column_map,
-            layout.mandatory_source_columns,
-        )
-    except IntakeError as exc:
-        run.status = RunStatusEnum.REJECTED_AT_INTAKE
-        run.current_step = "intake"
-        run.intake_rejection_reason = f"{exc.reason_code}: {exc.detail}"
-        run.completed_at = datetime.now(timezone.utc)
-        log_audit_event(
+        # Step 1: Intake & Map
+        try:
+            df = step_intake_and_map(
+                raw_bytes,
+                run.file_format,
+                layout.column_map,
+                layout.mandatory_source_columns,
+            )
+        except IntakeError as exc:
+            run.status = RunStatusEnum.REJECTED_AT_INTAKE
+            run.current_step = "intake"
+            run.intake_rejection_reason = f"{exc.reason_code}: {exc.detail}"
+            run.completed_at = datetime.now(timezone.utc)
+            log_audit_event(
+                db,
+                actor=actor,
+                action="RUN_REJECTED_AT_INTAKE",
+                entity_type="run",
+                entity_id=run.id,
+                partner_id=run.partner_id,
+                new_value={"reason": run.intake_rejection_reason},
+            )
+            db.commit()
+            db.refresh(run)
+            return run
+
+        run.total_in = df.height
+        df, cw1_reasons = _run_custom_widgets_for_stage(
             db,
-            actor=actor,
-            action="RUN_REJECTED_AT_INTAKE",
-            entity_type="run",
-            entity_id=run.id,
-            partner_id=run.partner_id,
-            new_value={"reason": run.intake_rejection_reason},
+            df=df,
+            stage_num=1,
+            custom_by_stage=custom_by_stage,
+            enabled_widgets=enabled_widgets,
+            csi_flags=csi_flags,
+            run=run,
         )
-        db.commit()
-        db.refresh(run)
-        return run
-
-    run.total_in = df.height
-    _record_step_metric(
-        db,
-        run=run,
-        step_name="intake",
-        step_order=1,
-        in_count=df.height,
-        passed_count=df.height,
-        changed_count=0,
-        rejected_count=0,
-        reason_counts={},
-        tolerances=tolerances,
-    )
+        cw1_rej = sum(cw1_reasons.values())
+        _record_step_metric(
+            db,
+            run=run,
+            step_name="intake",
+            step_order=1,
+            in_count=df.height,
+            passed_count=df.height - cw1_rej,
+            changed_count=0,
+            rejected_count=cw1_rej,
+            reason_counts=cw1_reasons,
+            tolerances=tolerances,
+        )
+        _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "intake", df)
 
     # Step 2: Validation
-    in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-    df, val_reasons = step_validate(df, cfg.get("validation", {}))
-    rej_cnt = sum(val_reasons.values())
-    if _record_step_metric(
-        db,
-        run=run,
-        step_name="validation",
-        step_order=2,
-        in_count=in_cnt,
-        passed_count=in_cnt - rej_cnt,
-        changed_count=0,
-        rejected_count=rej_cnt,
-        reason_counts=val_reasons,
-        tolerances=tolerances,
-        override_stop=override_stop,
-    ):
-        return _pause_for_review(db, run, "validation", actor)
+    if resumed_order < 2:
+        in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+        if _widget_on("client_rules"):
+            val_cfg = dict(cfg.get("validation", {}))
+            w_val = enabled_widgets.get("client_rules", {})
+            if "min_age" in w_val and w_val["min_age"] is not None:
+                val_cfg.setdefault("min_age", int(w_val["min_age"]))
+            if "max_age" in w_val and w_val["max_age"] is not None:
+                val_cfg.setdefault("max_age", int(w_val["max_age"]))
+            df, val_reasons = step_validate(df, val_cfg)
+        else:
+            val_reasons = {}
+        df, cw2_reasons = _run_custom_widgets_for_stage(
+            db, df=df, stage_num=2, custom_by_stage=custom_by_stage, enabled_widgets=enabled_widgets, csi_flags=csi_flags, run=run
+        )
+        for k, v in cw2_reasons.items():
+            val_reasons[k] = val_reasons.get(k, 0) + v
+        rej_cnt = sum(val_reasons.values())
+        if _record_step_metric(
+            db,
+            run=run,
+            step_name="validation",
+            step_order=2,
+            in_count=in_cnt,
+            passed_count=in_cnt - rej_cnt,
+            changed_count=0,
+            rejected_count=rej_cnt,
+            reason_counts=val_reasons,
+            tolerances=tolerances,
+            override_stop=override_stop,
+        ):
+            return _pause_for_review(db, run, "validation", actor, df=df)
+        _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "validation", df)
 
     # Step 3: Standardisation & Simulated CASS
-    in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-    addr_ref_df = _load_active_address_ref_df(db)
-    df, cass_reasons, std_changed = step_standardise_and_cass(df, addr_ref_df, cfg.get("postal", {}))
-    rej_cnt = sum(cass_reasons.values())
-    if _record_step_metric(
-        db,
-        run=run,
-        step_name="postal_cass",
-        step_order=3,
-        in_count=in_cnt,
-        passed_count=in_cnt - rej_cnt,
-        changed_count=std_changed,
-        rejected_count=rej_cnt,
-        reason_counts=cass_reasons,
-        tolerances=tolerances,
-        override_stop=override_stop,
-    ):
-        return _pause_for_review(db, run, "postal_cass", actor)
+    if resumed_order < 3:
+        in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+        if _widget_on("address_hygiene"):
+            addr_ref_df = _load_active_address_ref_df(db)
+            postal_cfg = dict(cfg.get("postal", {}))
+            if "address_hygiene" in enabled_widgets:
+                w_set = enabled_widgets["address_hygiene"]
+                if "reject_missing_unit" in w_set and "reject_missing_unit" not in postal_cfg:
+                    postal_cfg["reject_missing_unit"] = bool(w_set["reject_missing_unit"])
+            df, cass_reasons, std_changed = step_standardise_and_cass(df, addr_ref_df, postal_cfg)
+        else:
+            cass_reasons, std_changed = {}, 0
+        df, cw3_reasons = _run_custom_widgets_for_stage(
+            db, df=df, stage_num=3, custom_by_stage=custom_by_stage, enabled_widgets=enabled_widgets, csi_flags=csi_flags, run=run
+        )
+        for k, v in cw3_reasons.items():
+            cass_reasons[k] = cass_reasons.get(k, 0) + v
+        rej_cnt = sum(cass_reasons.values())
+        if _record_step_metric(
+            db,
+            run=run,
+            step_name="postal_cass",
+            step_order=3,
+            in_count=in_cnt,
+            passed_count=in_cnt - rej_cnt,
+            changed_count=std_changed,
+            rejected_count=rej_cnt,
+            reason_counts=cass_reasons,
+            tolerances=tolerances,
+            override_stop=override_stop,
+        ):
+            return _pause_for_review(db, run, "postal_cass", actor, df=df)
+        _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "postal_cass", df)
 
     # Step 4: Simulated NCOA (Movers)
-    in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-    movers_ref_df = _load_active_movers_ref_df(db)
-    df, ncoa_reasons, moved_cnt = step_ncoa(df, movers_ref_df, cfg.get("postal", {}))
-    if _record_step_metric(
-        db,
-        run=run,
-        step_name="postal_ncoa",
-        step_order=4,
-        in_count=in_cnt,
-        passed_count=in_cnt,
-        changed_count=moved_cnt,
-        rejected_count=0,
-        reason_counts=ncoa_reasons,
-        tolerances=tolerances,
-        override_stop=override_stop,
-    ):
-        return _pause_for_review(db, run, "postal_ncoa", actor)
+    if resumed_order < 4:
+        in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+        if _widget_on("post_hygiene_audit"):
+            movers_ref_df = _load_active_movers_ref_df(db)
+            ncoa_cfg = dict(cfg.get("postal", {}))
+            if "ncoa_move_window_months" not in ncoa_cfg and csi_flags.get("NCOA_WINDOW_MONTHS"):
+                ncoa_cfg["ncoa_move_window_months"] = int(csi_flags["NCOA_WINDOW_MONTHS"])
+            df, ncoa_reasons, moved_cnt = step_ncoa(df, movers_ref_df, ncoa_cfg)
+        else:
+            ncoa_reasons, moved_cnt = {}, 0
+        df, cw4_reasons = _run_custom_widgets_for_stage(
+            db, df=df, stage_num=4, custom_by_stage=custom_by_stage, enabled_widgets=enabled_widgets, csi_flags=csi_flags, run=run
+        )
+        for k, v in cw4_reasons.items():
+            ncoa_reasons[k] = ncoa_reasons.get(k, 0) + v
+        cw4_rej = sum(cw4_reasons.values())
+        if _record_step_metric(
+            db,
+            run=run,
+            step_name="postal_ncoa",
+            step_order=4,
+            in_count=in_cnt,
+            passed_count=in_cnt - cw4_rej,
+            changed_count=moved_cnt,
+            rejected_count=cw4_rej,
+            reason_counts=ncoa_reasons,
+            tolerances=tolerances,
+            override_stop=override_stop,
+        ):
+            return _pause_for_review(db, run, "postal_ncoa", actor, df=df)
+        _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "postal_ncoa", df)
 
     # Step 5: Deduplication
-    in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-    dedupe_level = cfg.get("deduplication", {}).get("level", "household")
-    df, dedupe_reasons = step_deduplicate(df, level=dedupe_level)
-    rej_cnt = sum(dedupe_reasons.values())
-    if _record_step_metric(
-        db,
-        run=run,
-        step_name="deduplication",
-        step_order=5,
-        in_count=in_cnt,
-        passed_count=in_cnt - rej_cnt,
-        changed_count=0,
-        rejected_count=rej_cnt,
-        reason_counts=dedupe_reasons,
-        tolerances=tolerances,
-        override_stop=override_stop,
-    ):
-        return _pause_for_review(db, run, "deduplication", actor)
+    if resumed_order < 5:
+        in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+        if _widget_on("deduplication"):
+            dedupe_cfg = cfg.get("deduplication", {})
+            w_dedupe = enabled_widgets.get("deduplication", {})
+            dedupe_level = dedupe_cfg.get("level", "household" if w_dedupe.get("household_mode", True) else "individual")
+            match_key_preset = dedupe_cfg.get("match_key_preset", w_dedupe.get("match_key_preset", "strict"))
+            survivorship = dedupe_cfg.get("survivorship", w_dedupe.get("survivorship", "most_recent_then_most_complete"))
+            df, dedupe_reasons = step_deduplicate(
+                df,
+                level=dedupe_level,
+                match_key_preset=match_key_preset,
+                survivorship=survivorship,
+            )
+        else:
+            dedupe_reasons = {}
+        df, cw5_reasons = _run_custom_widgets_for_stage(
+            db, df=df, stage_num=5, custom_by_stage=custom_by_stage, enabled_widgets=enabled_widgets, csi_flags=csi_flags, run=run
+        )
+        for k, v in cw5_reasons.items():
+            dedupe_reasons[k] = dedupe_reasons.get(k, 0) + v
+        rej_cnt = sum(dedupe_reasons.values())
+        if _record_step_metric(
+            db,
+            run=run,
+            step_name="deduplication",
+            step_order=5,
+            in_count=in_cnt,
+            passed_count=in_cnt - rej_cnt,
+            changed_count=0,
+            rejected_count=rej_cnt,
+            reason_counts=dedupe_reasons,
+            tolerances=tolerances,
+            override_stop=override_stop,
+        ):
+            return _pause_for_review(db, run, "deduplication", actor, df=df)
+        _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "deduplication", df)
 
     # Step 6: Suppression & State/Product Exclusions
-    in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-    supp_map = _load_active_suppression_map(
-        db,
-        product_code=run.product_code,
-        suppress_existing_customers=run.suppress_existing_customers,
-        suppress_prior_responders=run.suppress_prior_responders,
-        job_suppression_list_id=run.job_suppression_list_id,
-        job_suppression_list_ids=run.job_suppression_list_ids,
-    )
-    excl_states = _load_excluded_states(db, run.product_code)
-    df, supp_reasons = step_suppress(df, supp_map, excl_states)
-    rej_cnt = sum(supp_reasons.values())
-    if _record_step_metric(
-        db,
-        run=run,
-        step_name="suppression",
-        step_order=6,
-        in_count=in_cnt,
-        passed_count=in_cnt - rej_cnt,
-        changed_count=0,
-        rejected_count=rej_cnt,
-        reason_counts=supp_reasons,
-        tolerances=tolerances,
-        override_stop=override_stop,
-    ):
-        return _pause_for_review(db, run, "suppression", actor)
+    if resumed_order < 6:
+        in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+        w_client_supp = enabled_widgets.get("client_suppression", {})
+        eff_existing = (
+            run.suppress_existing_customers
+            and _widget_on("client_suppression")
+            and bool(w_client_supp.get("suppress_existing_customers", True))
+        )
+        eff_prior = (
+            run.suppress_prior_responders
+            and _widget_on("client_suppression")
+            and bool(w_client_supp.get("suppress_prior_responders", True))
+        )
+        supp_map = _load_active_suppression_map(
+            db,
+            product_code=run.product_code,
+            suppress_existing_customers=eff_existing,
+            suppress_prior_responders=eff_prior,
+            job_suppression_list_id=run.job_suppression_list_id,
+            job_suppression_list_ids=run.job_suppression_list_ids,
+        )
+        if not _widget_on("global_drops"):
+            supp_map = {k: v for k, v in supp_map.items() if v not in ("SUPP_DO_NOT_MAIL", "SUPP_DECEASED")}
+        else:
+            w_glob = enabled_widgets.get("global_drops", {})
+            if w_glob.get("drop_do_not_mail") is False:
+                supp_map = {k: v for k, v in supp_map.items() if v != "SUPP_DO_NOT_MAIL"}
+            if w_glob.get("drop_deceased") is False:
+                supp_map = {k: v for k, v in supp_map.items() if v != "SUPP_DECEASED"}
+
+        excl_states = _load_excluded_states(db, run.product_code, run.received_date)
+        all_us_states = {
+            "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID",
+            "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN", "MS", "MO",
+            "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA",
+            "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA", "WV", "WI", "WY",
+        }
+        if _widget_on("state_filter"):
+            w_sf = enabled_widgets.get("state_filter", {})
+            w_sf_states = {str(s).upper().strip() for s in (w_sf.get("states") or []) if str(s).strip()}
+            if w_sf_states:
+                w_mode = str(w_sf.get("mode") or "EXCLUDE").upper()
+                excl_states = excl_states | ((all_us_states - w_sf_states) if w_mode == "INCLUDE_ONLY" else w_sf_states)
+            if csi_flags.get("STATE_FILTER_ENABLED"):
+                csi_states = {str(s).upper().strip() for s in (csi_flags.get("STATE_FILTER_STATES") or []) if str(s).strip()}
+                if csi_states:
+                    mode = str(csi_flags.get("STATE_FILTER_MODE") or "EXCLUDE").upper()
+                    excl_states = excl_states | ((all_us_states - csi_states) if mode == "INCLUDE_ONLY" else csi_states)
+        if campaign is not None:
+            if campaign.allowed_states:
+                allowed_set = {s.upper().strip() for s in campaign.allowed_states}
+                # Regulatory exclusions always override campaign allowed_states
+                excl_states = excl_states | (all_us_states - allowed_set)
+            pool_keys = (
+                db.query(CampaignMailedPool.match_key)
+                .filter(
+                    CampaignMailedPool.campaign_id == campaign.id,
+                    CampaignMailedPool.run_id != run.id,
+                )
+                .all()
+            )
+            for (mk,) in pool_keys:
+                if mk not in supp_map:
+                    supp_map[mk] = "DUP_CAMPAIGN_POOL"
+        df, supp_reasons = step_suppress(df, supp_map, excl_states)
+        df, cw6_reasons = _run_custom_widgets_for_stage(
+            db, df=df, stage_num=6, custom_by_stage=custom_by_stage, enabled_widgets=enabled_widgets, csi_flags=csi_flags, run=run
+        )
+        for k, v in cw6_reasons.items():
+            supp_reasons[k] = supp_reasons.get(k, 0) + v
+        rej_cnt = sum(supp_reasons.values())
+        if _record_step_metric(
+            db,
+            run=run,
+            step_name="suppression",
+            step_order=6,
+            in_count=in_cnt,
+            passed_count=in_cnt - rej_cnt,
+            changed_count=0,
+            rejected_count=rej_cnt,
+            reason_counts=supp_reasons,
+            tolerances=tolerances,
+            override_stop=override_stop,
+        ):
+            return _pause_for_review(db, run, "suppression", actor, df=df)
+        _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "suppression", df)
 
     # Step 7: Selection & Scoring
     in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+    sel_cfg = dict(cfg.get("selection", {}))
+    if _widget_on("selection"):
+        w_sel = enabled_widgets.get("selection", {})
+        if sel_cfg.get("max_mail_quantity") is None and w_sel.get("max_mail_quantity") is not None:
+            sel_cfg["max_mail_quantity"] = int(w_sel["max_mail_quantity"])
+    if campaign is not None:
+        if campaign.target_mail_volume is not None:
+            already_mailed = (
+                db.query(func.count(CampaignMailedPool.id))
+                .filter(
+                    CampaignMailedPool.campaign_id == campaign.id,
+                    CampaignMailedPool.run_id != run.id,
+                )
+                .scalar()
+                or 0
+            )
+            remaining_cap = max(0, campaign.target_mail_volume - already_mailed)
+            existing_cap = sel_cfg.get("max_mail_quantity")
+            sel_cfg["max_mail_quantity"] = (
+                min(int(existing_cap), remaining_cap)
+                if existing_cap is not None
+                else remaining_cap
+            )
+        if campaign.control_holdout_pct > 0 and not sel_cfg.get("holdout_pct"):
+            sel_cfg["holdout_pct"] = campaign.control_holdout_pct
+
     df, sel_reasons = step_score_and_select(
-        df, cfg.get("selection", {}), run.campaign_code, partner.code
+        df, sel_cfg, run.campaign_code, partner.code
     )
+    if _widget_on("media_link"):
+        ml_cfg = enabled_widgets.get("media_link", {})
+        link = (
+            db.query(MediaOfferLink)
+            .filter(
+                MediaOfferLink.partner_id == run.partner_id,
+                MediaOfferLink.campaign_code == run.campaign_code.upper().strip(),
+            )
+            .first()
+        )
+        m_code = link.media_code if link else str(ml_cfg.get("campaign_code") or run.campaign_code)
+        o_code = link.offer_code if link else str(ml_cfg.get("offer_code") or "OFFER_STD")
+        df = df.with_columns(
+            [
+                pl.lit(m_code).alias("media_code"),
+                pl.lit(o_code).alias("offer_code"),
+            ]
+        )
+
+    if _widget_on("sd_file_build"):
+        sd_cfg = enabled_widgets.get("sd_file_build", {})
+        seed_cnt = int(sd_cfg.get("seed_count") or 0)
+        if seed_cnt > 0:
+            seeds = db.query(SeedDecoyAddress).limit(seed_cnt).all()
+            if seeds:
+                # Tag seed metadata in run summary / tracking
+                df = df.with_columns(pl.lit(len(seeds)).alias("qa_seed_count"))
+
+    if _widget_on("spoken_key"):
+        sk_cfg = enabled_widgets.get("spoken_key", {})
+        prefix = str(sk_cfg.get("key_prefix") or "MF").upper()
+        pad = int(sk_cfg.get("zero_pad") or 6)
+        df = df.with_columns(
+            pl.when(pl.col("final_status") == "MAILABLE")
+            .then(
+                pl.format(
+                    f"{prefix}-{{}}",
+                    pl.col("source_row_id").cast(pl.Utf8).str.zfill(pad),
+                )
+            )
+            .otherwise(pl.lit(None, dtype=pl.Utf8))
+            .alias("tracking_key")
+        )
+
+    # Execute Stage-7 custom PYTHON or SQL widgets enabled in this partner's flowchart
+    df, cw7_reasons = _run_custom_widgets_for_stage(
+        db,
+        df=df,
+        stage_num=7,
+        custom_by_stage=custom_by_stage,
+        enabled_widgets=enabled_widgets,
+        csi_flags=csi_flags,
+        run=run,
+    )
+    for k, v in cw7_reasons.items():
+        sel_reasons[k] = sel_reasons.get(k, 0) + v
     over_cap = sum(sel_reasons.values())
     _record_step_metric(
         db,
@@ -680,9 +1242,18 @@ def _upsert_dbm_report_and_notify(
     return report
 
 
-def _pause_for_review(db: Session, run: Run, step_name: str, actor: User | None) -> Run:
+def _pause_for_review(
+    db: Session,
+    run: Run,
+    step_name: str,
+    actor: User | None,
+    df: pl.DataFrame | None = None,
+) -> Run:
     run.status = RunStatusEnum.NEEDS_REVIEW
     run.current_step = step_name
+    if df is not None:
+        _persist_lineage_rows(db, run, df)
+        run.total_rejected = int(df.filter(pl.col("_status") != "ACTIVE").height)
     log_audit_event(
         db,
         actor=actor,
@@ -719,6 +1290,7 @@ def create_run_from_bytes(
     suppress_existing_customers: bool = True,
     suppress_prior_responders: bool = True,
     rule_set_id: int | None = None,
+    pipeline_id: int | None = None,
     job_suppression_list_id: int | None = None,
     job_suppression_list_ids: list[int] | None = None,
 ) -> Run:
@@ -737,6 +1309,7 @@ def create_run_from_bytes(
         raw_storage_key="pending",
         status=RunStatusEnum.QUEUED,
         rule_set_id=rule_set_id,
+        pipeline_id=pipeline_id,
         suppress_existing_customers=suppress_existing_customers,
         suppress_prior_responders=suppress_prior_responders,
         job_suppression_list_id=job_suppression_list_id,
@@ -888,4 +1461,147 @@ def export_run_csv_for_user(
 
     if not masked_rows:
         return raw_csv
-    return pl.DataFrame(masked_rows).write_csv().encode("utf-8")
+    sep = ","
+    if file_type == "mail":
+        pipe = _resolve_run_pipeline(db, run)
+        if pipe and pipe.nodes_json:
+            out_node = next((n for n in pipe.nodes_json if n.get("widget_key") == "letter_shop_output" and n.get("enabled", True)), None)
+            if out_node and str((out_node.get("settings_override") or {}).get("output_format", "")).upper() == "PIPE_DELIMITED":
+                sep = "|"
+    return pl.DataFrame(masked_rows).write_csv(separator=sep).encode("utf-8")
+
+
+def retry_failed_run(
+    db: Session,
+    *,
+    run: Run,
+    actor: User,
+    storage: StorageBackend | None = None,
+) -> Run:
+    """Retry a FAILED run from its latest saved stage Parquet checkpoint."""
+    if run.status != RunStatusEnum.FAILED:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Only FAILED runs can be retried (current status: {run.status.value})",
+        )
+    run.intake_rejection_reason = None
+    log_audit_event(
+        db,
+        actor=actor,
+        action="RUN_RETRIED_FROM_CHECKPOINT",
+        entity_type="run",
+        entity_id=run.id,
+        partner_id=run.partner_id,
+        new_value={"previous_step": run.current_step},
+    )
+    db.commit()
+    return execute_pipeline_for_run(
+        db,
+        run=run,
+        actor=actor,
+        storage=storage,
+        resume_from_checkpoint=True,
+    )
+
+
+def build_mid_layer_report_csv(db: Session, *, run: Run, user: User) -> bytes:
+    """Build a concise mid-layer interception & CASS conversion CSV report (works for COMPLETED and NEEDS_REVIEW)."""
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+
+    writer.writerow(["SECTION 1: STAGE-BY-STAGE MIDDLE-LAYER SUMMARY"])
+    writer.writerow([
+        "Stage Order",
+        "Stage Name",
+        "Records In",
+        "Passed",
+        "Standardized / Updated",
+        "Dropped",
+        "Drop %",
+        "Tolerance Status",
+        "Reason Breakdown",
+    ])
+    for m in sorted(run.step_metrics, key=lambda x: x.step_order):
+        drop_pct = f"{(m.rejected_count / m.in_count * 100):.2f}%" if m.in_count else "0.00%"
+        reasons = "; ".join(
+            f"{code} ({cnt}): {explain_reason_code(code) or ''}"
+            for code, cnt in (m.reason_counts or {}).items()
+        )
+        writer.writerow([
+            m.step_order,
+            m.step_name,
+            m.in_count,
+            m.passed_count,
+            m.changed_count,
+            m.rejected_count,
+            drop_pct,
+            m.tolerance_status.value,
+            reasons or "No drops",
+        ])
+
+    writer.writerow([])
+    writer.writerow(["SECTION 2: ROW-BY-ROW INTERCEPTIONS & CASS/NCOA ADDRESS CONVERSIONS"])
+    writer.writerow([
+        "Row #",
+        "CSV Line",
+        "Customer ID",
+        "Name",
+        "Raw Input Address",
+        "CASS / NCOA Standardized Address",
+        "CASS Standardized?",
+        "DPV Status",
+        "NCOA Moved?",
+        "Outcome",
+        "Reason Code",
+        "Plain-English Explanation",
+    ])
+
+    rows = (
+        db.query(RecordLineage)
+        .filter(RecordLineage.run_id == run.id)
+        .order_by(RecordLineage.source_row_id)
+        .all()
+    )
+    for row in rows:
+        raw_pii = {
+            "first_name": decrypt_pii(row.encrypted_first_name),
+            "last_name": decrypt_pii(row.encrypted_last_name),
+            "address_line_1": decrypt_pii(row.encrypted_address_1),
+            "dob": decrypt_pii(row.encrypted_dob),
+        }
+        masked = format_pii_record(raw_pii, user.role)
+        trail = row.step_trail or []
+        intake_step = next((s for s in trail if s.get("step") == "intake"), {})
+        cass_step = next((s for s in trail if s.get("step") == "postal_cass"), {})
+        raw_addr_parts = [
+            intake_step.get("raw_address") or "",
+            intake_step.get("raw_city") or "",
+            intake_step.get("raw_state") or "",
+            intake_step.get("raw_zip") or "",
+        ]
+        raw_addr = ", ".join(p for p in raw_addr_parts if p) or "—"
+        zip_full = f"{row.zip5}{f'-{row.zip4}' if row.zip4 else ''}" if row.zip5 else ""
+        std_addr = ", ".join(
+            p for p in [masked["address_line_1"] or "", row.city or "", row.state or "", zip_full] if p
+        )
+        cass_changed = bool(cass_step.get("cass_changed")) or (
+            bool(intake_step.get("raw_address"))
+            and bool(masked["address_line_1"])
+            and str(intake_step.get("raw_address")).strip().upper() != str(masked["address_line_1"]).strip().upper()
+        )
+        writer.writerow([
+            row.source_row_id,
+            row.source_row_id + 1,
+            row.external_customer_id or "",
+            " ".join(p for p in [masked["first_name"] or "", masked["last_name"] or ""] if p),
+            raw_addr,
+            std_addr,
+            "YES" if cass_changed or row.dpv_status == "confirmed" else "NO",
+            row.dpv_status or "",
+            "YES" if row.ncoa_updated else "NO",
+            row.final_status,
+            row.reason_code or "",
+            explain_reason_code(row.reason_code) or "Passed",
+        ])
+
+    return buf.getvalue().encode("utf-8")

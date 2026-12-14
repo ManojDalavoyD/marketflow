@@ -1,7 +1,8 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Shield, Eye, EyeOff, UserPlus, LogIn, CheckCircle2 } from 'lucide-react'
 import { apiRequest } from '../api/client'
+import { BrandLogo } from '../components/BrandLogo'
 import { Button, Input, Select } from '../components/ui'
 import { useAuth, type RoleName } from '../context/AuthContext'
 
@@ -61,6 +62,12 @@ interface AccessRequestResult {
   status: string
 }
 
+interface PublicPartner {
+  id: number
+  code: string
+  name: string
+}
+
 export function LoginPage() {
   const { login } = useAuth()
   const navigate = useNavigate()
@@ -77,9 +84,19 @@ export function LoginPage() {
   const [signupEmail, setSignupEmail] = useState('')
   const [signupPassword, setSignupPassword] = useState('')
   const [requestedRole, setRequestedRole] = useState<RoleName>('Read-only')
-  const [partnerIdsText, setPartnerIdsText] = useState('1')
+  const [activePartners, setActivePartners] = useState<PublicPartner[]>([])
+  const [selectedPartnerId, setSelectedPartnerId] = useState('')
   const [justification, setJustification] = useState('')
   const [signupResult, setSignupResult] = useState<AccessRequestResult | null>(null)
+
+  useEffect(() => {
+    apiRequest<PublicPartner[]>('/api/v1/partners/public')
+      .then((list) => {
+        setActivePartners(list)
+        if (list.length > 0) setSelectedPartnerId(String(list[0].id))
+      })
+      .catch(() => setActivePartners([]))
+  }, [])
 
   const activeRoleMeta = ROLE_OPTIONS.find((r) => r.role === requestedRole) || ROLE_OPTIONS[3]
 
@@ -108,15 +125,13 @@ export function LoginPage() {
     setError('')
     setSignupResult(null)
 
-    const parsedPartners = activeRoleMeta.requiresPartners
-      ? partnerIdsText
-          .split(',')
-          .map((s) => Number(s.trim()))
-          .filter((n) => Number.isInteger(n) && n > 0)
-      : []
+    const parsedPartners =
+      activeRoleMeta.requiresPartners && selectedPartnerId
+        ? [Number(selectedPartnerId)]
+        : []
 
     if (activeRoleMeta.requiresPartners && parsedPartners.length === 0) {
-      setError(`Please specify at least one valid Partner ID (e.g. 1) for the ${requestedRole} role.`)
+      setError(`Please select an active Partner for the ${requestedRole} role.`)
       return
     }
 
@@ -157,14 +172,17 @@ export function LoginPage() {
       }}
     >
       <div className="mf-card" style={{ width: '100%', maxWidth: 560 }}>
-        <div style={{ marginBottom: 20 }}>
-          <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--color-primary)', textTransform: 'uppercase' }}>
-            LBG Direct Mail Platform
+        <div style={{ marginBottom: 20, display: 'flex', alignItems: 'center', gap: 14 }}>
+          <BrandLogo size={42} variant="light" />
+          <div>
+            <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--color-primary)', textTransform: 'uppercase' }}>
+              LBG Direct Mail Platform
+            </div>
+            <h1 style={{ marginTop: 2 }}>MarketFlow Access Portal</h1>
+            <p style={{ fontSize: 13, color: 'var(--color-text-secondary)', marginTop: 4 }}>
+              Enterprise data hygiene, tolerance control &amp; campaign mail optimization
+            </p>
           </div>
-          <h1 style={{ marginTop: 4 }}>MarketFlow Access Portal</h1>
-          <p style={{ fontSize: 13, color: 'var(--color-text-secondary)', marginTop: 4 }}>
-            Enterprise data hygiene, tolerance control &amp; campaign mail optimization
-          </p>
         </div>
 
         {/* Mode Switcher */}
@@ -373,13 +391,22 @@ export function LoginPage() {
               </Select>
 
               {activeRoleMeta.requiresPartners ? (
-                <Input
-                  label="Requested Partner IDs"
-                  placeholder="1, 2"
-                  value={partnerIdsText}
-                  onChange={(e) => setPartnerIdsText(e.target.value)}
+                <Select
+                  label="Requested Partner"
+                  value={selectedPartnerId}
+                  onChange={(e) => setSelectedPartnerId(e.target.value)}
                   required
-                />
+                >
+                  {activePartners.length === 0 ? (
+                    <option value="">No active partners available</option>
+                  ) : (
+                    activePartners.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.code})
+                      </option>
+                    ))
+                  )}
+                </Select>
               ) : (
                 <Input
                   label="Partner Scope"

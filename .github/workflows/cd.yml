@@ -1,0 +1,45 @@
+name: MarketFlow CD (Deploy to AWS ECS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_env:
+        description: "Target deployment environment"
+        required: true
+        default: "dev"
+        type: choice
+        options:
+          - dev
+          - prod
+
+jobs:
+  deploy-ecs:
+    runs-on: ubuntu-latest
+    environment: ${{ github.event.inputs.target_env == 'prod' && 'production' || 'dev' }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ap-southeast-2
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Build & Push API + Frontend Images
+        env:
+          ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          docker build -t $ECR_REGISTRY/marketflow-dev-api:latest ./backend
+          docker push $ECR_REGISTRY/marketflow-dev-api:latest
+          docker build -t $ECR_REGISTRY/marketflow-dev-frontend:latest -f ./frontend/Dockerfile.prod ./frontend
+          docker push $ECR_REGISTRY/marketflow-dev-frontend:latest
+      - name: Force Zero-Downtime ECS Rollout (with Circuit Breaker)
+        run: |
+          aws ecs update-service --cluster marketflow-dev-cluster --service marketflow-dev-api --force-new-deployment
+          aws ecs update-service --cluster marketflow-dev-cluster --service marketflow-dev-worker --force-new-deployment
+          aws ecs update-service --cluster marketflow-dev-cluster --service marketflow-dev-beat --force-new-deployment
+          aws ecs update-service --cluster marketflow-dev-cluster --service marketflow-dev-frontend --force-new-deployment

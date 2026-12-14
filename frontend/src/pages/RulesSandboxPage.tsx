@@ -21,17 +21,32 @@ interface SandboxResult {
   sandbox_steps: Array<{ step_name: string; in_count: number; rejected_count: number; tolerance_status: string }>
 }
 
+interface JobOption {
+  id: number
+  partner_id: number
+  campaign_code: string
+  file_name: string
+  total_in: number
+  total_mailable: number
+  status: string
+}
+
 export function RulesSandboxPage() {
   const { notify } = useToast()
-  const today = new Date().toISOString().slice(0, 10)
+  const today = new Date().toLocaleDateString('en-CA')
   const [ruleSets, setRuleSets] = useState<RuleSetItem[]>([])
   const [partners, setPartners] = useState<Array<{ id: number; code: string; name: string }>>([])
+  const [jobs, setJobs] = useState<JobOption[]>([])
   const [partnerId, setPartnerId] = useState('')
   const [name, setName] = useState('Standard Rules v2')
   const [effectiveFrom, setEffectiveFrom] = useState(today)
   const [dedupeLevel, setDedupeLevel] = useState<'household' | 'individual'>('household')
+  const [matchKeyPreset, setMatchKeyPreset] = useState<'strict' | 'standard' | 'relaxed'>('strict')
+  const [survivorship, setSurvivorship] = useState<'most_recent_then_most_complete' | 'most_complete' | 'highest_propensity'>('most_recent_then_most_complete')
+  const [ncoaWindow, setNcoaWindow] = useState('48')
+  const [rejectMissingUnit, setRejectMissingUnit] = useState(false)
   const [stopPct, setStopPct] = useState('8.0')
-  const [sandboxRunId, setSandboxRunId] = useState('1')
+  const [sandboxRunId, setSandboxRunId] = useState('')
   const [sandboxQtyCap, setSandboxQtyCap] = useState('1')
   const [sandboxResult, setSandboxResult] = useState<SandboxResult | null>(null)
 
@@ -40,6 +55,14 @@ export function RulesSandboxPage() {
     apiRequest<Array<{ id: number; code: string; name: string }>>('/api/v1/partners')
       .then(setPartners)
       .catch(() => setPartners([]))
+    apiRequest<JobOption[]>('/api/v1/runs')
+      .then((data) => {
+        setJobs(data)
+        if (data.length > 0 && !sandboxRunId) {
+          setSandboxRunId(String(data[0].id))
+        }
+      })
+      .catch(() => setJobs([]))
   }
 
   useEffect(load, [])
@@ -53,7 +76,17 @@ export function RulesSandboxPage() {
           name,
           partner_id: partnerId ? Number(partnerId) : null,
           effective_from: effectiveFrom,
-          config: { deduplication: { level: dedupeLevel } },
+          config: {
+            deduplication: {
+              level: dedupeLevel,
+              match_key_preset: matchKeyPreset,
+              survivorship,
+            },
+            postal: {
+              ncoa_move_window_months: Number(ncoaWindow),
+              reject_missing_unit: rejectMissingUnit,
+            },
+          },
           tolerances: [
             { step_name: 'postal_cass', metric_name: 'not_deliverable_pct', warn_pct: 5.0, stop_pct: Number(stopPct) },
           ],
@@ -106,7 +139,7 @@ export function RulesSandboxPage() {
               ))}
             </Select>
             <Input
-              label="Effective From (past dates disabled)"
+              label="Effective From (past dates disabled for audit integrity)"
               type="date"
               min={today}
               value={effectiveFrom}
@@ -121,6 +154,50 @@ export function RulesSandboxPage() {
               <option value="household">Household (1 mail per roof / address)</option>
               <option value="individual">Individual (exact person only)</option>
             </Select>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <Select
+                label="Match Key Preset"
+                value={matchKeyPreset}
+                onChange={(e) => setMatchKeyPreset(e.target.value as 'strict' | 'standard' | 'relaxed')}
+              >
+                <option value="strict">Strict (Name + Address + ZIP9)</option>
+                <option value="standard">Standard (Name + Address + ZIP5)</option>
+                <option value="relaxed">Relaxed (Last + First Initial + ZIP5)</option>
+              </Select>
+              <Select
+                label="Household Winner (Survivorship)"
+                value={survivorship}
+                onChange={(e) =>
+                  setSurvivorship(
+                    e.target.value as 'most_recent_then_most_complete' | 'most_complete' | 'highest_propensity',
+                  )
+                }
+              >
+                <option value="most_recent_then_most_complete">Most Recent, then Complete</option>
+                <option value="most_complete">Most Complete Record</option>
+                <option value="highest_propensity">Highest Propensity Score</option>
+              </Select>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10, alignItems: 'center' }}>
+              <Select
+                label="NCOA Lookback Window"
+                value={ncoaWindow}
+                onChange={(e) => setNcoaWindow(e.target.value)}
+              >
+                <option value="18">18 months (Strict)</option>
+                <option value="24">24 months</option>
+                <option value="36">36 months</option>
+                <option value="48">48 months (USPS Default)</option>
+              </Select>
+              <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', marginTop: 18 }}>
+                <input
+                  type="checkbox"
+                  checked={rejectMissingUnit}
+                  onChange={(e) => setRejectMissingUnit(e.target.checked)}
+                />
+                Reject missing Apt / Suite (DPV)
+              </label>
+            </div>
             <Input label="CASS Not-Deliverable Stop % (warn=5%)" type="number" step="0.5" value={stopPct} onChange={(e) => setStopPct(e.target.value)} required />
             <Button type="submit">Submit for Approval</Button>
           </form>
@@ -128,9 +205,28 @@ export function RulesSandboxPage() {
 
         <Card title="Rules Sandbox (Dry-Run Comparison)">
           <form onSubmit={runSandbox} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-            <Input label="Past Run ID" type="number" value={sandboxRunId} onChange={(e) => setSandboxRunId(e.target.value)} required />
+            <Select
+              label="Baseline Job"
+              value={sandboxRunId}
+              onChange={(e) => setSandboxRunId(e.target.value)}
+              required
+            >
+              {jobs.length === 0 ? (
+                <option value="">No jobs available yet</option>
+              ) : (
+                jobs.map((j) => {
+                  const p = partners.find((pt) => pt.id === j.partner_id)
+                  const pLabel = p ? p.code : `Partner #${j.partner_id}`
+                  return (
+                    <option key={j.id} value={j.id}>
+                      Job #{j.id} · {pLabel} · {j.campaign_code} ({j.total_in} in → {j.total_mailable} mailable)
+                    </option>
+                  )
+                })
+              )}
+            </Select>
             <Input label="Test Mail Quantity Cap" type="number" value={sandboxQtyCap} onChange={(e) => setSandboxQtyCap(e.target.value)} required />
-            <Button type="submit" variant="secondary">Run What-If Sandbox</Button>
+            <Button type="submit" variant="secondary" disabled={!sandboxRunId}>Run What-If Sandbox</Button>
           </form>
 
           {sandboxResult && (
