@@ -18,6 +18,7 @@ const REASON_EXPLANATIONS: Record<string, string> = {
   SUPP_EXISTING_CUSTOMER: 'Suppressed because customer already holds this product in LBG CRM / job suppression.',
   SUPP_PRIOR_RESPONDER: 'Suppressed because customer recently responded to a prior campaign for this product.',
   SEL_OVER_CAP: 'Valid record held back because the campaign/job max mail quantity cap was reached by higher-scoring records.',
+  SEL_LOW_PROPENSITY: 'Held back because the record propensity score is below the configured minimum propensity threshold.',
 }
 
 export function explainReasonCode(code: string | null | undefined): string {
