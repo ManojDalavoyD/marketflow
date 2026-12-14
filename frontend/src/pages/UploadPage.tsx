@@ -97,6 +97,7 @@ export function UploadPage() {
   }
   const [suppressExisting, setSuppressExisting] = useState(true)
   const [suppressPrior, setSuppressPrior] = useState(true)
+  const [overrideForJob, setOverrideForJob] = useState(false)
   const [selectedActiveSuppIds, setSelectedActiveSuppIds] = useState<number[]>([])
   const [jobOnlySupps, setJobOnlySupps] = useState<JobOnlySuppDraft[]>([])
   const [uploading, setUploading] = useState(false)
@@ -720,11 +721,68 @@ export function UploadPage() {
           </div>
         </Card>
 
-        <Card title="2. Temporary Job Overrides (Rules &amp; Suppression)">
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
-              Pre-filled from the selected Partner Pipeline. Change these only if you need a one-time override for this job.
+        <Card title="2. Pipeline Rules &amp; Suppression">
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+            <div
+              style={{
+                padding: '10px 12px',
+                borderRadius: 8,
+                border: '1px solid var(--color-border)',
+                backgroundColor: '#F8FAFC',
+                fontSize: 12,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+              }}
+            >
+              <div>
+                <strong>Inherited from Pipeline:</strong>
+              </div>
+              <div style={{ color: 'var(--color-text-secondary)' }}>
+                RuleSet: <strong>{ruleMode === 'new' ? `Temp Override (${jobRuleName})` : selectedRuleSetId ? `RuleSet #${selectedRuleSetId}` : 'Partner / Global Active'}</strong> ·
+                Dedupe: <strong>{dedupeLevel} ({matchKeyPreset})</strong> ·
+                NCOA: <strong>{ncoaWindow}m</strong>
+              </div>
+              <div style={{ color: 'var(--color-text-secondary)' }}>
+                Global Compliance (DNM &amp; Deceased): <strong>ON</strong> ·
+                Existing Customers: <strong>{suppressExisting ? 'ON' : 'OFF'}</strong> ·
+                Prior Responders: <strong>{suppressPrior ? 'ON' : 'OFF'}</strong>
+              </div>
             </div>
+
+            <label
+              style={{
+                fontSize: 13,
+                fontWeight: 600,
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                cursor: 'pointer',
+                padding: '8px 10px',
+                borderRadius: 6,
+                border: '1px solid #CBD5E1',
+                backgroundColor: overrideForJob ? '#EFF6FF' : '#FFFFFF',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={overrideForJob}
+                onChange={(e) => {
+                  const checked = e.target.checked
+                  setOverrideForJob(checked)
+                  if (!checked) {
+                    setRuleMode('existing')
+                    setSelectedRuleSetId('')
+                    setSelectedActiveSuppIds([])
+                    setJobOnlySupps([])
+                  }
+                }}
+              />
+              Temporarily override Rules &amp; Suppression for this job only?
+            </label>
+
+            {overrideForJob && (
+            <>
             <div
               style={{
                 padding: 12,
@@ -991,6 +1049,8 @@ export function UploadPage() {
                 )}
               </div>
             </div>
+            </>
+            )}
           </div>
         </Card>
       </form>
