@@ -165,7 +165,12 @@ def step_validate(df: pl.DataFrame, validation_cfg: dict[str, Any]) -> tuple[pl.
     """Validate required fields, junk tokens, ZIP, US state, DOB, and configurable age bounds."""
     min_age = int(validation_cfg.get("min_age", 18))
     max_age = int(validation_cfg.get("max_age", 85))
-    junk_tokens = [t.upper() for t in validation_cfg.get("junk_tokens", ["TEST", "N/A", "UNKNOWN"])]
+    reject_missing_required = bool(validation_cfg.get("reject_missing_required", True))
+    reject_junk_values = bool(validation_cfg.get("reject_junk_values", True))
+    validate_zip_format = bool(validation_cfg.get("validate_zip_format", True))
+    validate_us_state = bool(validation_cfg.get("validate_us_state", True))
+    reject_future_dob = bool(validation_cfg.get("reject_future_dob", True))
+    junk_tokens = [str(t).upper().strip() for t in validation_cfg.get("junk_tokens", ["TEST", "N/A", "UNKNOWN"]) if str(t).strip()]
     today = date.today()
 
     # Derive age from dob if age is missing
@@ -189,25 +194,31 @@ def step_validate(df: pl.DataFrame, validation_cfg: dict[str, Any]) -> tuple[pl.
 
     reason_expr = (
         pl.when(
-            pl.col("first_name").is_null()
-            | (pl.col("first_name").str.strip_chars() == "")
-            | pl.col("last_name").is_null()
-            | (pl.col("last_name").str.strip_chars() == "")
-            | pl.col("address_line_1").is_null()
-            | (pl.col("address_line_1").str.strip_chars() == "")
+            pl.lit(reject_missing_required)
+            & (
+                pl.col("first_name").is_null()
+                | (pl.col("first_name").str.strip_chars() == "")
+                | pl.col("last_name").is_null()
+                | (pl.col("last_name").str.strip_chars() == "")
+                | pl.col("address_line_1").is_null()
+                | (pl.col("address_line_1").str.strip_chars() == "")
+            )
         )
         .then(pl.lit("VAL_MISSING_REQUIRED"))
         .when(
-            pl.col("first_name").str.to_uppercase().str.strip_chars().is_in(junk_tokens)
-            | pl.col("last_name").str.to_uppercase().str.strip_chars().is_in(junk_tokens)
-            | pl.col("address_line_1").str.to_uppercase().str.strip_chars().is_in(junk_tokens)
+            pl.lit(reject_junk_values and len(junk_tokens) > 0)
+            & (
+                pl.col("first_name").str.to_uppercase().str.strip_chars().is_in(junk_tokens)
+                | pl.col("last_name").str.to_uppercase().str.strip_chars().is_in(junk_tokens)
+                | pl.col("address_line_1").str.to_uppercase().str.strip_chars().is_in(junk_tokens)
+            )
         )
         .then(pl.lit("VAL_JUNK_VALUE"))
-        .when(has_zip & (~pl.col("zip").str.strip_chars().str.contains(r"^\d{5}(-\d{4})?$")))
+        .when(pl.lit(validate_zip_format) & has_zip & (~pl.col("zip").str.strip_chars().str.contains(r"^\d{5}(-\d{4})?$")))
         .then(pl.lit("VAL_INVALID_ZIP"))
-        .when(has_state & (~pl.col("_norm_state").is_in(list(VALID_US_STATES))))
+        .when(pl.lit(validate_us_state) & has_state & (~pl.col("_norm_state").is_in(list(VALID_US_STATES))))
         .then(pl.lit("VAL_INVALID_STATE"))
-        .when(pl.col("_dob_parsed").is_not_null() & (pl.col("_dob_parsed") >= pl.lit(today)))
+        .when(pl.lit(reject_future_dob) & pl.col("_dob_parsed").is_not_null() & (pl.col("_dob_parsed") >= pl.lit(today)))
         .then(pl.lit("VAL_FUTURE_DOB"))
         .when(
             pl.col("_effective_age").is_not_null()

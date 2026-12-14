@@ -82,15 +82,31 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
         "name": "3. Client Rules",
         "stage_number": 2,
         "stage_name": "Rules and hygiene",
-        "description": "Applies configurable client data-quality rules (mandatory fields, junk values, US state, ZIP, age 18-85) and tolerance thresholds.",
+        "description": "Applies configurable client data-quality rules (mandatory fields, junk tokens, US state, ZIP, future DOB, age bounds) and validation stop threshold.",
         "inputs_summary": "Canonical rows + Published RuleSet + CSI flags",
         "outputs_summary": "Validated rows + VAL_* rejection reasons + tolerance status",
         "data_owner": "DBM / Partner RuleSet",
-        "default_settings_json": {"min_age": 18, "max_age": 85, "blank_address_alert_pct": 1.0},
+        "default_settings_json": {
+            "min_age": 18,
+            "max_age": 85,
+            "reject_missing_required": True,
+            "reject_junk_values": True,
+            "junk_tokens": ["TEST", "N/A", "UNKNOWN"],
+            "validate_zip_format": True,
+            "validate_us_state": True,
+            "reject_future_dob": True,
+            "validation_stop_pct": 7.0,
+        },
         "settings_schema_json": [
             {"key": "min_age", "label": "Minimum Age", "field_type": "number"},
             {"key": "max_age", "label": "Maximum Age", "field_type": "number"},
-            {"key": "blank_address_alert_pct", "label": "Blank Address Alert %", "field_type": "number"},
+            {"key": "reject_missing_required", "label": "Reject Missing Name / Address", "field_type": "boolean"},
+            {"key": "reject_junk_values", "label": "Reject Junk / Test Tokens", "field_type": "boolean"},
+            {"key": "junk_tokens", "label": "Junk Tokens (comma-separated)", "field_type": "list"},
+            {"key": "validate_zip_format", "label": "Validate 5/9-Digit US ZIP", "field_type": "boolean"},
+            {"key": "validate_us_state", "label": "Validate 2-Letter US State", "field_type": "boolean"},
+            {"key": "reject_future_dob", "label": "Reject Future Date of Birth", "field_type": "boolean"},
+            {"key": "validation_stop_pct", "label": "Validation Stop Threshold (%)", "field_type": "number"},
         ],
         "status": WidgetStatusEnum.PUBLISHED,
         "is_active_default": True,
@@ -414,6 +430,13 @@ def seed_widgets_and_pipelines(db: Session) -> None:
             gd.description = gd_spec["description"]
             gd.default_settings_json = gd_spec["default_settings_json"]
             gd.settings_schema_json = gd_spec["settings_schema_json"]
+            db.flush()
+        cr = db.query(WidgetDefinition).filter(WidgetDefinition.key == "client_rules").first()
+        if cr and isinstance(cr.default_settings_json, dict) and "reject_missing_required" not in cr.default_settings_json:
+            cr_spec = next(w for w in CANONICAL_WIDGETS if w["key"] == "client_rules")
+            cr.description = cr_spec["description"]
+            cr.default_settings_json = cr_spec["default_settings_json"]
+            cr.settings_schema_json = cr_spec["settings_schema_json"]
             db.flush()
 
     active_defaults = [w for w in CANONICAL_WIDGETS if w["is_active_default"]]
