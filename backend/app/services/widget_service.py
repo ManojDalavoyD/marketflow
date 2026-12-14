@@ -168,10 +168,27 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
         "status": WidgetStatusEnum.PUBLISHED,
         "is_active_default": True,
     },
+    {
+        "key": "universe_assembly",
+        "name": "7. Universe Assembly",
+        "stage_number": 3,
+        "stage_name": "Linking and universe",
+        "description": "Combines uploaded prospects with LBG CRM clients who do NOT hold the current campaign's product for cross-sell.",
+        "inputs_summary": "Cleaned prospects + LBG CRM (crm_customer_feed)",
+        "outputs_summary": "Combined candidate universe (prospects + eligible cross-sell clients)",
+        "data_owner": "LBG Data Warehouse",
+        "default_settings_json": {"include_non_product_clients": False, "max_crm_append": 100},
+        "settings_schema_json": [
+            {"key": "include_non_product_clients", "label": "Merge Non-Product CRM Clients (Cross-Sell)", "field_type": "boolean"},
+            {"key": "max_crm_append", "label": "Max CRM Clients to Merge", "field_type": "number"},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
     # Stage 4: Match and split
     {
         "key": "member_match",
-        "name": "7. Member Match",
+        "name": "8. Member Match",
         "stage_number": 4,
         "stage_name": "Match and split",
         "description": "Matches incoming records against existing LBG policyholders in crm_customer_feed using configurable match keys.",
@@ -187,7 +204,7 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     },
     {
         "key": "prospect_member_split",
-        "name": "8. Prospect / Member Split",
+        "name": "9. Prospect / Member Split",
         "stage_number": 4,
         "stage_name": "Match and split",
         "description": "Routes Member and Prospect streams: suppress members holding this product, prospects-only, or keep both streams.",
@@ -458,8 +475,9 @@ def seed_widgets_and_pipelines(db: Session) -> None:
                         is_active_default=spec["is_active_default"],
                     )
                 )
-        dead_keys = {"universe_assembly", "merge_streams"}
+        dead_keys = {"merge_streams"}
         db.query(WidgetDefinition).filter(WidgetDefinition.key.in_(list(dead_keys))).delete(synchronize_session=False)
+        ua_spec = next(w for w in CANONICAL_WIDGETS if w["key"] == "universe_assembly")
         mm_spec = next(w for w in CANONICAL_WIDGETS if w["key"] == "member_match")
         pm_spec = next(w for w in CANONICAL_WIDGETS if w["key"] == "prospect_member_split")
         for pipe in db.query(PartnerPipeline).all():
@@ -469,6 +487,17 @@ def seed_widgets_and_pipelines(db: Session) -> None:
             cleaned = [dict(n) for n in pipe.nodes_json if n.get("widget_key") not in dead_keys]
             existing_keys = {n.get("widget_key") for n in cleaned}
             to_insert: list[dict[str, Any]] = []
+            if "universe_assembly" not in existing_keys:
+                to_insert.append(
+                    {
+                        "node_id": "node_universe_assembly",
+                        "widget_key": "universe_assembly",
+                        "stage_number": 3,
+                        "enabled": True,
+                        "order": 7,
+                        "settings_override": dict(ua_spec["default_settings_json"]),
+                    }
+                )
             if "member_match" not in existing_keys:
                 to_insert.append(
                     {
@@ -476,7 +505,7 @@ def seed_widgets_and_pipelines(db: Session) -> None:
                         "widget_key": "member_match",
                         "stage_number": 4,
                         "enabled": True,
-                        "order": 7,
+                        "order": 8,
                         "settings_override": dict(mm_spec["default_settings_json"]),
                     }
                 )
@@ -487,7 +516,7 @@ def seed_widgets_and_pipelines(db: Session) -> None:
                         "widget_key": "prospect_member_split",
                         "stage_number": 4,
                         "enabled": True,
-                        "order": 8,
+                        "order": 9,
                         "settings_override": dict(pm_spec["default_settings_json"]),
                     }
                 )
