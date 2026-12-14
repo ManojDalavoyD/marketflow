@@ -99,9 +99,8 @@ def ai_suggest_column_mapping(
 async def check_file_for_intake(
     partner_id: int = Form(...),
     campaign_code: str | None = Form(default=None),
-    configured_name: str | None = Form(default=None),
-    valid_hours: int | None = Form(default=None),
-    mark_ready: bool = Form(default=True),
+    received_date: str | None = Form(default=None),
+    valid_hours: int | None = Form(default=48),
     expected_pattern: str | None = Form(default=None),
     delimiter: str | None = Form(default=None),
     encoding: str | None = Form(default=None),
@@ -120,9 +119,8 @@ async def check_file_for_intake(
         file_name=file.filename or "upload.csv",
         raw_bytes=raw,
         campaign_code=campaign_code,
-        configured_name=configured_name,
+        received_date=received_date,
         valid_hours=valid_hours,
-        mark_ready=mark_ready,
         expected_pattern=expected_pattern,
         delimiter=delimiter,
         encoding=encoding,
@@ -198,21 +196,28 @@ def configure_intake_check(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST)),
 ) -> IntakeCheck:
-    """Configure a staged intake file's display name, time limit, and Ready vs Incomplete status."""
+    """Renew time limit / campaign for a staged intake file; Ready status is gated by active layout mapping."""
+    from app.services.widget_service import is_layout_mapping_complete
+
     rec = db.query(IntakeCheck).filter(IntakeCheck.id == check_id).first()
     if not rec:
         raise HTTPException(status_code=404, detail="Intake record not found")
     check_partner_access(current_user, rec.partner_id)
     if rec.status == IntakeCheckStatusEnum.REJECTED:
         raise HTTPException(status_code=400, detail="Rejected files cannot be marked ready; upload a valid file.")
-    rec.configured_name = payload.configured_name.strip()
     if payload.campaign_code is not None:
         rec.campaign_code = payload.campaign_code.upper().strip() or None
     if payload.valid_hours is not None:
         rec.expires_at = datetime.now(timezone.utc) + timedelta(hours=int(payload.valid_hours))
     else:
         rec.expires_at = None
-    rec.is_configured_ready = bool(payload.is_configured_ready)
+    mapping_ok, missing = is_layout_mapping_complete(db, rec.partner_id, rec.detected_headers)
+    if payload.is_configured_ready and not mapping_ok:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Cannot mark Ready until required columns are mapped: {', '.join(missing)}",
+        )
+    rec.is_configured_ready = bool(mapping_ok and payload.is_configured_ready)
     log_audit_event(
         db,
         actor=current_user,

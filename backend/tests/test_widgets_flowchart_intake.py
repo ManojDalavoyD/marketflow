@@ -144,6 +144,28 @@ def test_pipeline_flowchart_add_drop_publish_and_csi_flags(client: TestClient) -
 
 def test_file_intake_precheck_ready_and_rejected(client: TestClient) -> None:
     ops_hdr = _auth(client, "ops@lbg.com")
+    # Ensure partner 1 has an active layout matching ID,FNAME,LNAME,ADDR1,CITY,ST,ZIP,DOB
+    layouts = client.get("/api/v1/partners/1/layouts", headers=ops_hdr).json()
+    if not any(lay.get("is_active") for lay in layouts):
+        client.post(
+            "/api/v1/partners/1/layouts",
+            headers=ops_hdr,
+            json={
+                "name": "Standard Layout",
+                "file_format": "csv",
+                "column_map": {
+                    "ID": "external_customer_id",
+                    "FNAME": "first_name",
+                    "LNAME": "last_name",
+                    "ADDR1": "address_line_1",
+                    "CITY": "city",
+                    "ST": "state",
+                    "ZIP": "zip",
+                    "DOB": "dob",
+                },
+                "mandatory_source_columns": ["FNAME", "LNAME", "ADDR1", "CITY", "ST", "ZIP"],
+            },
+        )
 
     good_csv = b"ID,FNAME,LNAME,ADDR1,CITY,ST,ZIP,DOB\n1,Jane,Doe,600 CONGRESS AVE,AUSTIN,TX,78701,1988-05-12\n"
     ok_res = client.post(
@@ -155,6 +177,8 @@ def test_file_intake_precheck_ready_and_rejected(client: TestClient) -> None:
     assert ok_res.status_code == 201
     ok_body = ok_res.json()
     assert ok_body["status"] == "READY_FOR_INTAKE"
+    assert ok_body["is_configured_ready"] is True
+    assert ok_body["configured_name"]
     assert "File ready for intake" in ok_body["message"]
     assert ok_body["column_count"] == 8
 
@@ -178,6 +202,27 @@ def test_parallel_batch_runs_from_intake(client: TestClient) -> None:
     from datetime import date
 
     ops_hdr = _auth(client, "ops@lbg.com")
+    layouts = client.get("/api/v1/partners/1/layouts", headers=ops_hdr).json()
+    if not any(lay.get("is_active") for lay in layouts):
+        client.post(
+            "/api/v1/partners/1/layouts",
+            headers=ops_hdr,
+            json={
+                "name": "Standard Layout",
+                "file_format": "csv",
+                "column_map": {
+                    "ID": "external_customer_id",
+                    "FNAME": "first_name",
+                    "LNAME": "last_name",
+                    "ADDR1": "address_line_1",
+                    "CITY": "city",
+                    "ST": "state",
+                    "ZIP": "zip",
+                    "DOB": "dob",
+                },
+                "mandatory_source_columns": ["FNAME", "LNAME", "ADDR1", "CITY", "ST", "ZIP"],
+            },
+        )
     # Stage two distinct intake files for partner 1
     csv1 = b"ID,FNAME,LNAME,ADDR1,CITY,ST,ZIP,DOB\n1,Alice,Smith,,AUSTIN,TX,78701,1988-05-12\n"
     csv2 = b"ID,FNAME,LNAME,ADDR1,CITY,ST,ZIP,DOB\n1,Bob,Jones,,AUSTIN,TX,78701,1985-04-10\n"
