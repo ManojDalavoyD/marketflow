@@ -168,10 +168,48 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
         "status": WidgetStatusEnum.PUBLISHED,
         "is_active_default": True,
     },
+    # Stage 4: Match and split
+    {
+        "key": "member_match",
+        "name": "7. Member Match",
+        "stage_number": 4,
+        "stage_name": "Match and split",
+        "description": "Matches incoming records against existing LBG policyholders in crm_customer_feed using configurable match keys.",
+        "inputs_summary": "Candidate universe + LBG CRM (crm_customer_feed)",
+        "outputs_summary": "Records tagged is_existing_member = true/false",
+        "data_owner": "LBG CRM / Warehouse",
+        "default_settings_json": {"match_mode": "NAME_ADDR_ZIP5"},
+        "settings_schema_json": [
+            {"key": "match_mode", "label": "Member Match Key", "field_type": "select", "options": ["NAME_ADDR_ZIP5", "NAME_ONLY_ZIP5", "ADDR_ZIP5"]},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
+    {
+        "key": "prospect_member_split",
+        "name": "8. Prospect / Member Split",
+        "stage_number": 4,
+        "stage_name": "Match and split",
+        "description": "Routes Member and Prospect streams: suppress members holding this product, prospects-only, or keep both streams.",
+        "inputs_summary": "Member-matched universe + Product Code",
+        "outputs_summary": "Tagged customer_stream (MEMBER / PROSPECT) + split suppression",
+        "data_owner": "MarketFlow Pipeline",
+        "default_settings_json": {"split_strategy": "SUPPRESS_MEMBERS_BY_PRODUCT"},
+        "settings_schema_json": [
+            {
+                "key": "split_strategy",
+                "label": "Split Handling",
+                "field_type": "select",
+                "options": ["SUPPRESS_MEMBERS_BY_PRODUCT", "PROSPECTS_ONLY", "KEEP_BOTH_STREAMS"],
+            },
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": True,
+    },
     # Stage 5: Suppression
     {
         "key": "global_drops",
-        "name": "10. Global Drops",
+        "name": "9. Global Drops",
         "stage_number": 5,
         "stage_name": "Suppression",
         "description": "Applies global compliance drops across all clients: Deceased (SSA DMF) and Do-Not-Mail (DMA) backed by Acxiom Global Compliance RDS.",
@@ -188,7 +226,7 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     },
     {
         "key": "state_filter",
-        "name": "11. State Filter",
+        "name": "10. State Filter",
         "stage_number": 5,
         "stage_name": "Suppression",
         "description": "Keeps or removes records by US state based on client licensing CSI flags (STATE_FILTER_ENABLED, STATE_FILTER_STATES) and regulatory exclusions.",
@@ -205,7 +243,7 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     },
     {
         "key": "deduplication",
-        "name": "12. Deduplication",
+        "name": "11. Deduplication",
         "stage_number": 5,
         "stage_name": "Suppression",
         "description": "Removes exact duplicates and merges household residents ('1 mail per roof') using configurable match keys and survivorship rules.",
@@ -229,18 +267,24 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     },
     {
         "key": "client_suppression",
-        "name": "13. Client Suppression (JIT & CRM)",
+        "name": "12. Client Suppression (JIT & CRM)",
         "stage_number": 5,
         "stage_name": "Suppression",
         "description": "Applies client-specific opt-outs, product-scoped Existing Customer / Prior Responder lists, and Just-In-Time (JIT) per-run suppressions.",
         "inputs_summary": "Records + LBG CRM + Job-Only JIT Suppression lists",
         "outputs_summary": "Net mailable records + SUPP_EXISTING_CUSTOMER / SUPP_PRIOR_RESPONDER",
         "data_owner": "Partner Client / LBG CRM",
-        "default_settings_json": {"suppress_existing_customers": True, "suppress_prior_responders": True, "jit_enabled": True},
+        "default_settings_json": {
+            "suppress_existing_customers": True,
+            "suppress_prior_responders": True,
+            "jit_enabled": True,
+            "suppression_stop_pct": 25.0,
+        },
         "settings_schema_json": [
             {"key": "suppress_existing_customers", "label": "Suppress Existing Customers", "field_type": "boolean"},
             {"key": "suppress_prior_responders", "label": "Suppress Prior Responders", "field_type": "boolean"},
             {"key": "jit_enabled", "label": "Allow Job-Only JIT Suppressions", "field_type": "boolean"},
+            {"key": "suppression_stop_pct", "label": "Suppression Stop Threshold (%)", "field_type": "number"},
         ],
         "status": WidgetStatusEnum.PUBLISHED,
         "is_active_default": True,
@@ -248,7 +292,7 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     # Stage 6: Selection and build
     {
         "key": "sd_file_build",
-        "name": "14. Seed / Decoy QA",
+        "name": "13. Seed / Decoy QA",
         "stage_number": 6,
         "stage_name": "Selection and build",
         "description": "Inserts controlled seed/decoy test addresses into the mailing to verify physical delivery and fulfilment quality.",
@@ -265,7 +309,7 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     },
     {
         "key": "selection",
-        "name": "15. Selection & AI Propensity",
+        "name": "14. Selection & AI Propensity",
         "stage_number": 6,
         "stage_name": "Selection and build",
         "description": "Applies AI conversion propensity ranking, minimum score cutoff, nth-record sampling, and target mail quantity caps.",
@@ -293,7 +337,7 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     },
     {
         "key": "spoken_key",
-        "name": "16. Tracking Key",
+        "name": "15. Tracking Key",
         "stage_number": 6,
         "stage_name": "Selection and build",
         "description": "Generates a unique tracking ID / barcode key (e.g. MF-000123) per selected record for print personalization and response attribution.",
@@ -311,7 +355,7 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     # Stage 7: Output
     {
         "key": "fulfilment_qc",
-        "name": "18. Fulfilment QC",
+        "name": "16. Fulfilment QC",
         "stage_number": 7,
         "stage_name": "Output",
         "description": "Performs final record-count reconciliation, ZIP+4 completeness check, and compliance certificate generation.",
@@ -327,7 +371,7 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     },
     {
         "key": "letter_shop_output",
-        "name": "19. Mail-Ready Output",
+        "name": "17. Mail-Ready Output",
         "stage_number": 7,
         "stage_name": "Output",
         "description": "Formats and exports the final mail-ready CSV, rejects-with-reasons audit CSV, and mid-layer hygiene diff report.",
@@ -383,17 +427,38 @@ def seed_widgets_and_pipelines(db: Session) -> None:
             cr.default_settings_json = cr_spec["default_settings_json"]
             cr.settings_schema_json = cr_spec["settings_schema_json"]
             db.flush()
-        # Sync updated schemas & remove unimplemented legacy widgets on existing DBs
-        for sync_key in ("address_hygiene", "post_hygiene_audit", "deduplication", "selection"):
-            w_obj = db.query(WidgetDefinition).filter(WidgetDefinition.key == sync_key).first()
-            spec = next((w for w in CANONICAL_WIDGETS if w["key"] == sync_key), None)
-            if w_obj and spec:
+        # Sync all 17 canonical widget names/schemas & upsert Member Match / Prospect Split on existing DBs
+        for spec in CANONICAL_WIDGETS:
+            w_obj = db.query(WidgetDefinition).filter(WidgetDefinition.key == spec["key"]).first()
+            if w_obj:
+                w_obj.name = spec["name"]
+                w_obj.stage_number = spec["stage_number"]
+                w_obj.stage_name = spec["stage_name"]
                 w_obj.description = spec["description"]
                 w_obj.inputs_summary = spec["inputs_summary"]
                 w_obj.outputs_summary = spec["outputs_summary"]
                 w_obj.default_settings_json = spec["default_settings_json"]
                 w_obj.settings_schema_json = spec["settings_schema_json"]
-        dead_keys = {"universe_assembly", "member_match", "prospect_member_split", "merge_streams"}
+            else:
+                db.add(
+                    WidgetDefinition(
+                        key=spec["key"],
+                        name=spec["name"],
+                        stage_number=spec["stage_number"],
+                        stage_name=spec["stage_name"],
+                        description=spec["description"],
+                        inputs_summary=spec["inputs_summary"],
+                        outputs_summary=spec["outputs_summary"],
+                        data_owner=spec["data_owner"],
+                        execution_mode=WidgetExecutionModeEnum.BUILTIN,
+                        settings_schema_json=spec["settings_schema_json"],
+                        default_settings_json=spec["default_settings_json"],
+                        version=1,
+                        status=spec["status"],
+                        is_active_default=spec["is_active_default"],
+                    )
+                )
+        dead_keys = {"universe_assembly", "merge_streams"}
         db.query(WidgetDefinition).filter(WidgetDefinition.key.in_(list(dead_keys))).delete(synchronize_session=False)
         for pipe in db.query(PartnerPipeline).all():
             if isinstance(pipe.nodes_json, list) and any(n.get("widget_key") in dead_keys for n in pipe.nodes_json):
