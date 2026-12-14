@@ -65,7 +65,10 @@ def test_widget_registry_seeds_19_widgets_and_builder_draft_publish(client: Test
     res = client.get("/api/v1/widgets", headers=admin_hdr)
     assert res.status_code == 200
     widgets = res.json()
-    assert len(widgets) >= 19
+    assert len(widgets) >= 15
+    assert {"file_upload", "client_rules", "address_hygiene", "post_hygiene_audit", "deduplication", "selection"}.issubset(
+        {w["key"] for w in widgets}
+    )
     keys = {w["key"] for w in widgets}
     assert {"file_upload", "address_hygiene", "state_filter", "spoken_key", "letter_shop_output"}.issubset(keys)
 

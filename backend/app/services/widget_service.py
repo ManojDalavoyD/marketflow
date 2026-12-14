@@ -116,15 +116,19 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
         "name": "4. Address Hygiene (CASS)",
         "stage_number": 2,
         "stage_name": "Rules and hygiene",
-        "description": "Standardizes addresses using USPS Publication 28 CASS/DPV reference data and appends ZIP+4 codes.",
+        "description": "Standardizes addresses using USPS Publication 28 CASS/DPV reference data, appends ZIP+4 codes, and enforces DPV rules.",
         "inputs_summary": "Validated rows + Acxiom/USPS AddressReference",
         "outputs_summary": "CASS standardized addresses + ZIP+4 + undeliverable flags",
         "data_owner": "Acxiom / USPS CASS",
-        "default_settings_json": {"cass_enabled": True, "reject_missing_unit": False, "cass_provider": "USPS_ACXIOM_RDS"},
+        "default_settings_json": {
+            "require_dpv_confirmed": True,
+            "reject_missing_unit": False,
+            "cass_stop_pct": 8.0,
+        },
         "settings_schema_json": [
-            {"key": "cass_enabled", "label": "Enable CASS Standardization", "field_type": "boolean"},
+            {"key": "require_dpv_confirmed", "label": "Reject Unconfirmed Addresses (DPV)", "field_type": "boolean"},
             {"key": "reject_missing_unit", "label": "Reject Missing Apt/Suite (DPV)", "field_type": "boolean"},
-            {"key": "cass_provider", "label": "CASS Provider", "field_type": "select", "options": ["USPS_ACXIOM_RDS", "LOCAL_PARQUET"]},
+            {"key": "cass_stop_pct", "label": "CASS Stop Threshold (%)", "field_type": "number"},
         ],
         "status": WidgetStatusEnum.PUBLISHED,
         "is_active_default": True,
@@ -138,10 +142,9 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
         "inputs_summary": "CASS-cleaned rows + NCOALink MoversReference",
         "outputs_summary": "Updated mover addresses + NCOA_MOVED audit count",
         "data_owner": "Acxiom / USPS NCOALink",
-        "default_settings_json": {"ncoa_window_months": 48, "apply_individual_moves": True, "apply_family_moves": True},
+        "default_settings_json": {"ncoa_window_months": "48", "apply_family_moves": True},
         "settings_schema_json": [
-            {"key": "ncoa_window_months", "label": "NCOA Lookback Window (Months)", "field_type": "select", "options": ["18", "24", "36", "48"]},
-            {"key": "apply_individual_moves", "label": "Apply Individual Moves", "field_type": "boolean"},
+            {"key": "ncoa_window_months", "label": "NCOA Lookback Window (Months)", "field_type": "select", "options": ["12", "18", "24", "36", "48"]},
             {"key": "apply_family_moves", "label": "Apply Family/Household Moves", "field_type": "boolean"},
         ],
         "status": WidgetStatusEnum.PUBLISHED,
@@ -161,61 +164,6 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
         "settings_schema_json": [
             {"key": "campaign_code", "label": "Default Media/Campaign Code", "field_type": "text"},
             {"key": "offer_code", "label": "Default Offer Code", "field_type": "text"},
-        ],
-        "status": WidgetStatusEnum.PUBLISHED,
-        "is_active_default": True,
-    },
-    {
-        "key": "universe_assembly",
-        "name": "7. Universe Assembly",
-        "stage_number": 3,
-        "stage_name": "Linking and universe",
-        "description": "Assembles the candidate mailable universe combining client prospects with eligible member populations.",
-        "inputs_summary": "Media-linked prospects + Warehouse member universe",
-        "outputs_summary": "Unified candidate mailable universe",
-        "data_owner": "LBG Data Warehouse",
-        "default_settings_json": {"include_member_universe": False},
-        "settings_schema_json": [
-            {"key": "include_member_universe", "label": "Merge Warehouse Member Universe", "field_type": "boolean"},
-        ],
-        "status": WidgetStatusEnum.PUBLISHED,
-        "is_active_default": True,
-    },
-    # Stage 4: Match and split
-    {
-        "key": "member_match",
-        "name": "8. Member Match",
-        "stage_number": 4,
-        "stage_name": "Match and split",
-        "description": "Matches incoming records against existing LBG customers using configurable match keys to identify current policyholders.",
-        "inputs_summary": "Candidate universe + LBG CRM / House file",
-        "outputs_summary": "Records tagged is_existing_member = true/false",
-        "data_owner": "LBG CRM / Warehouse",
-        "default_settings_json": {"match_mode": "NAME_ADDR_ZIP5", "match_threshold": 0.9},
-        "settings_schema_json": [
-            {"key": "match_mode", "label": "Member Match Key", "field_type": "select", "options": ["NAME_ADDR_ZIP5", "NAME_ADDR_ZIP9", "MEMBER_ID"]},
-            {"key": "match_threshold", "label": "Fuzzy Match Threshold (0-1)", "field_type": "number"},
-        ],
-        "status": WidgetStatusEnum.PUBLISHED,
-        "is_active_default": True,
-    },
-    {
-        "key": "prospect_member_split",
-        "name": "9. Prospect / Member Split",
-        "stage_number": 4,
-        "stage_name": "Match and split",
-        "description": "Splits the universe into separate Member and Prospect streams so each receives the right offer or suppression rule.",
-        "inputs_summary": "Member-matched universe + Account type CSI flag",
-        "outputs_summary": "Tagged prospect_stream and member_stream",
-        "data_owner": "MarketFlow Pipeline",
-        "default_settings_json": {"split_strategy": "SUPPRESS_MEMBERS_BY_PRODUCT"},
-        "settings_schema_json": [
-            {
-                "key": "split_strategy",
-                "label": "Split Handling",
-                "field_type": "select",
-                "options": ["SUPPRESS_MEMBERS_BY_PRODUCT", "KEEP_BOTH_STREAMS", "PROSPECTS_ONLY"],
-            },
         ],
         "status": WidgetStatusEnum.PUBLISHED,
         "is_active_default": True,
@@ -268,11 +216,13 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
             "match_key_preset": "strict",
             "household_mode": True,
             "survivorship": "most_recent_then_most_complete",
+            "dedupe_stop_pct": 15.0,
         },
         "settings_schema_json": [
             {"key": "match_key_preset", "label": "Match Key Preset", "field_type": "select", "options": ["strict", "standard", "relaxed"]},
             {"key": "household_mode", "label": "1 Mail Per Household (Roof)", "field_type": "boolean"},
             {"key": "survivorship", "label": "Winner Rule", "field_type": "select", "options": ["most_recent_then_most_complete", "most_complete", "highest_propensity"]},
+            {"key": "dedupe_stop_pct", "label": "Dedupe Stop Threshold (%)", "field_type": "number"},
         ],
         "status": WidgetStatusEnum.PUBLISHED,
         "is_active_default": True,
@@ -318,14 +268,25 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
         "name": "15. Selection & AI Propensity",
         "stage_number": 6,
         "stage_name": "Selection and build",
-        "description": "Applies AI conversion propensity ranking, nth-record sampling, and target mail quantity caps (SEL_OVER_CAP).",
-        "inputs_summary": "Net mailable records + Max quantity cap + AI model",
-        "outputs_summary": "Top-ranked selected records + SEL_OVER_CAP holds",
+        "description": "Applies AI conversion propensity ranking, minimum score cutoff, nth-record sampling, and target mail quantity caps.",
+        "inputs_summary": "Net mailable records + Max quantity cap + AI scoring weights",
+        "outputs_summary": "Top-ranked selected records + SEL_OVER_CAP / SEL_LOW_PROPENSITY holds",
         "data_owner": "MarketFlow AI / DBM",
-        "default_settings_json": {"selection_method": "HIGHEST_PROPENSITY", "max_mail_quantity": None},
+        "default_settings_json": {
+            "selection_method": "HIGHEST_PROPENSITY",
+            "min_propensity_score": 0,
+            "max_mail_quantity": None,
+            "w_dpv": 40,
+            "w_age": 30,
+            "w_ncoa": 20,
+        },
         "settings_schema_json": [
             {"key": "selection_method", "label": "Selection Method", "field_type": "select", "options": ["HIGHEST_PROPENSITY", "NTH_RECORD", "ALL_ELIGIBLE"]},
+            {"key": "min_propensity_score", "label": "Min Propensity Score Cutoff (0-100)", "field_type": "number"},
             {"key": "max_mail_quantity", "label": "Max Mail Quantity Cap (blank = no cap)", "field_type": "number"},
+            {"key": "w_dpv", "label": "Weight: DPV Confirmed (pts)", "field_type": "number"},
+            {"key": "w_age", "label": "Weight: Prime Age 30-65 (pts)", "field_type": "number"},
+            {"key": "w_ncoa", "label": "Weight: Non-Mover Stability (pts)", "field_type": "number"},
         ],
         "status": WidgetStatusEnum.PUBLISHED,
         "is_active_default": True,
@@ -348,22 +309,6 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
         "is_active_default": True,
     },
     # Stage 7: Output
-    {
-        "key": "merge_streams",
-        "name": "17. Merge Streams",
-        "stage_number": 7,
-        "stage_name": "Output",
-        "description": "Recombines Prospect and Member output streams into a single consolidated fulfilment feed when required.",
-        "inputs_summary": "Selected prospect_stream + member_stream",
-        "outputs_summary": "Unified output stream",
-        "data_owner": "DBM Fulfilment Spec",
-        "default_settings_json": {"merge_mode": "PROSPECT_AND_MEMBER"},
-        "settings_schema_json": [
-            {"key": "merge_mode", "label": "Stream Merge Mode", "field_type": "select", "options": ["PROSPECT_AND_MEMBER", "PROSPECT_ONLY"]},
-        ],
-        "status": WidgetStatusEnum.DRAFT,
-        "is_active_default": False,
-    },
     {
         "key": "fulfilment_qc",
         "name": "18. Fulfilment QC",
@@ -438,6 +383,25 @@ def seed_widgets_and_pipelines(db: Session) -> None:
             cr.default_settings_json = cr_spec["default_settings_json"]
             cr.settings_schema_json = cr_spec["settings_schema_json"]
             db.flush()
+        # Sync updated schemas & remove unimplemented legacy widgets on existing DBs
+        for sync_key in ("address_hygiene", "post_hygiene_audit", "deduplication", "selection"):
+            w_obj = db.query(WidgetDefinition).filter(WidgetDefinition.key == sync_key).first()
+            spec = next((w for w in CANONICAL_WIDGETS if w["key"] == sync_key), None)
+            if w_obj and spec:
+                w_obj.description = spec["description"]
+                w_obj.inputs_summary = spec["inputs_summary"]
+                w_obj.outputs_summary = spec["outputs_summary"]
+                w_obj.default_settings_json = spec["default_settings_json"]
+                w_obj.settings_schema_json = spec["settings_schema_json"]
+        dead_keys = {"universe_assembly", "member_match", "prospect_member_split", "merge_streams"}
+        db.query(WidgetDefinition).filter(WidgetDefinition.key.in_(list(dead_keys))).delete(synchronize_session=False)
+        for pipe in db.query(PartnerPipeline).all():
+            if isinstance(pipe.nodes_json, list) and any(n.get("widget_key") in dead_keys for n in pipe.nodes_json):
+                cleaned = [n for n in pipe.nodes_json if n.get("widget_key") not in dead_keys]
+                for idx, n in enumerate(cleaned):
+                    n["order"] = idx + 1
+                pipe.nodes_json = cleaned
+        db.flush()
 
     active_defaults = [w for w in CANONICAL_WIDGETS if w["is_active_default"]]
     default_nodes = [
