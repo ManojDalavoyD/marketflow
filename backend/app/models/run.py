@@ -61,6 +61,7 @@ class Run(Base):
     rule_set_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("rule_sets.id"), nullable=True
     )
+    pipeline_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     layout_id: Mapped[int | None] = mapped_column(
         Integer, ForeignKey("partner_layouts.id"), nullable=True
     )

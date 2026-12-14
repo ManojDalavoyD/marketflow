@@ -86,6 +86,8 @@ def init_db() -> None:
                 conn.execute(text("ALTER TABLE runs ADD COLUMN job_suppression_list_ids JSON NOT NULL DEFAULT '[]'"))
             if "campaign_id" not in run_cols:
                 conn.execute(text("ALTER TABLE runs ADD COLUMN campaign_id INTEGER"))
+            if "pipeline_id" not in run_cols:
+                conn.execute(text("ALTER TABLE runs ADD COLUMN pipeline_id INTEGER"))
     if "state_product_exclusions" in inspector.get_table_names():
         excl_cols = {c["name"] for c in inspector.get_columns("state_product_exclusions")}
         with engine.begin() as conn:
