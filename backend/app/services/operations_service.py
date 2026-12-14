@@ -1,14 +1,77 @@
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.models.campaign import Campaign, CampaignMailedPool
 from app.models.run import RecordLineage, Run, RunStatusEnum
 from app.models.user import User
+from app.models.widgets import IntakeCheck
 from app.services.audit_service import log_audit_event
 from app.services.storage import StorageBackend, get_storage_backend
+
+
+def cleanup_expired_records(
+    db: Session,
+    *,
+    actor: User | None = None,
+    campaign_grace_days: int = 7,
+    storage: StorageBackend | None = None,
+) -> dict[str, int]:
+    """Auto-delete expired staged IntakeCheck files and expired Campaigns (after grace period) from RDS."""
+    settings = get_settings()
+    store = storage or get_storage_backend()
+    now = datetime.now(timezone.utc)
+
+    expired_checks = (
+        db.query(IntakeCheck)
+        .filter(IntakeCheck.expires_at.is_not(None), IntakeCheck.expires_at < now)
+        .all()
+    )
+    deleted_intake_checks = 0
+    for chk in expired_checks:
+        if chk.staged_storage_key and store.exists(settings.s3_bucket_raw, chk.staged_storage_key):
+            try:
+                store.delete_object(settings.s3_bucket_raw, chk.staged_storage_key)
+            except Exception:
+                pass
+        db.delete(chk)
+        deleted_intake_checks += 1
+
+    cutoff_date = date.today() - timedelta(days=max(0, int(campaign_grace_days)))
+    expired_campaigns = (
+        db.query(Campaign)
+        .filter(Campaign.end_date.is_not(None), Campaign.end_date < cutoff_date)
+        .all()
+    )
+    deleted_campaigns = 0
+    for camp in expired_campaigns:
+        # Preserve historical Run audit rows by detaching campaign_id before deleting the expired Campaign
+        db.query(Run).filter(Run.campaign_id == camp.id).update({"campaign_id": None})
+        db.query(CampaignMailedPool).filter(CampaignMailedPool.campaign_id == camp.id).delete()
+        db.delete(camp)
+        deleted_campaigns += 1
+
+    if deleted_intake_checks or deleted_campaigns:
+        log_audit_event(
+            db,
+            actor=actor,
+            action="EXPIRED_RECORDS_CLEANUP",
+            entity_type="rds_cleanup",
+            entity_id="auto",
+            new_value={
+                "deleted_intake_checks": deleted_intake_checks,
+                "deleted_campaigns": deleted_campaigns,
+                "campaign_grace_days": campaign_grace_days,
+            },
+        )
+    db.commit()
+    return {
+        "deleted_intake_checks": deleted_intake_checks,
+        "deleted_campaigns": deleted_campaigns,
+    }
 
 
 def execute_retention_purge(

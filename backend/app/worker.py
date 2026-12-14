@@ -32,6 +32,10 @@ celery_app.conf.update(
             "task": "app.worker.run_retention_purge_task",
             "schedule": crontab(hour=2, minute=0),
         },
+        "hourly-expired-cleanup": {
+            "task": "app.worker.run_expired_cleanup_task",
+            "schedule": crontab(minute=0),
+        },
     },
 )
 
@@ -78,10 +82,23 @@ def poll_landing_buckets_task() -> dict[str, int]:
 
 @celery_app.task(name="app.worker.run_retention_purge_task")
 def run_retention_purge_task() -> dict[str, int]:
-    from app.services.operations_service import execute_retention_purge
+    from app.services.operations_service import cleanup_expired_records, execute_retention_purge
 
     db = SessionLocal()
     try:
-        return execute_retention_purge(db, actor=None)
+        purge_res = execute_retention_purge(db, actor=None)
+        cleanup_res = cleanup_expired_records(db, actor=None)
+        return {**purge_res, **cleanup_res}
+    finally:
+        db.close()
+
+
+@celery_app.task(name="app.worker.run_expired_cleanup_task")
+def run_expired_cleanup_task() -> dict[str, int]:
+    from app.services.operations_service import cleanup_expired_records
+
+    db = SessionLocal()
+    try:
+        return cleanup_expired_records(db, actor=None)
     finally:
         db.close()
