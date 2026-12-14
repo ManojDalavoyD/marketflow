@@ -42,6 +42,7 @@ from app.models.suppression import (
 from app.models.user import User
 from app.models.widgets import (
     MediaOfferLink,
+    PartnerPipeline,
     SeedDecoyAddress,
     WidgetDefinition,
     WidgetExecutionModeEnum,
@@ -481,6 +482,160 @@ def _load_latest_checkpoint(
     return None, None
 
 
+def _resolve_run_pipeline(db: Session, run: Run) -> PartnerPipeline | None:
+    """Return the explicitly selected PartnerPipeline for this run, or the partner's active published pipeline."""
+    if getattr(run, "pipeline_id", None):
+        selected = (
+            db.query(PartnerPipeline)
+            .filter(
+                PartnerPipeline.id == run.pipeline_id,
+                (PartnerPipeline.partner_id == run.partner_id) | (PartnerPipeline.partner_id.is_(None)),
+            )
+            .first()
+        )
+        if selected is not None:
+            return selected
+    return get_effective_pipeline_for_partner(db, run.partner_id)
+
+
+def _run_custom_widgets_for_stage(
+    db: Session,
+    *,
+    df: pl.DataFrame,
+    stage_num: int,
+    custom_by_stage: dict[int, list[WidgetDefinition]],
+    enabled_widgets: dict[str, dict[str, Any]],
+    csi_flags: dict[str, Any],
+    run: Run,
+) -> tuple[pl.DataFrame, dict[str, int]]:
+    """Execute enabled custom PYTHON/SQL widgets assigned to stage_num and return newly added rejection counts."""
+    widgets = custom_by_stage.get(stage_num) or []
+    if not widgets:
+        return df, {}
+
+    def _safe_import(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name in {"polars", "re", "math", "datetime"}:
+            return __import__(name, *args, **kwargs)
+        raise ImportError(f"Module '{name}' is not permitted in custom widgets")
+
+    status_col = "final_status" if "final_status" in df.columns else "_status"
+    before_rejected_ids: set[int] = set()
+    if "source_row_id" in df.columns and status_col in df.columns:
+        before_rejected_ids = set(
+            df.filter(pl.col(status_col) != ("MAILABLE" if status_col == "final_status" else "ACTIVE"))[
+                "source_row_id"
+            ].to_list()
+        )
+
+    for cw in widgets:
+        merged_settings = {**(cw.default_settings_json or {}), **(enabled_widgets.get(cw.key) or {})}
+        if cw.execution_mode == WidgetExecutionModeEnum.PYTHON:
+            ns: dict[str, Any] = {
+                "pl": pl,
+                "__builtins__": {
+                    "__import__": _safe_import,
+                    "len": len,
+                    "int": int,
+                    "str": str,
+                    "float": float,
+                    "bool": bool,
+                    "min": min,
+                    "max": max,
+                    "dict": dict,
+                    "list": list,
+                    "set": set,
+                    "tuple": tuple,
+                    "range": range,
+                    "enumerate": enumerate,
+                    "abs": abs,
+                    "round": round,
+                    "isinstance": isinstance,
+                },
+            }
+            exec(compile(cw.custom_code or "", f"widget_{cw.key}", "exec"), ns)
+            fn = ns.get("transform")
+            if callable(fn):
+                sig_len = len(inspect.signature(fn).parameters)
+                df = fn(df, merged_settings, csi_flags) if sig_len >= 3 else fn(df, merged_settings)
+        elif cw.execution_mode == WidgetExecutionModeEnum.SQL:
+            raw_sql = (cw.custom_code or "").strip().rstrip(";")
+            upper_sql = re.sub(r"\s+", " ", raw_sql.upper()).strip()
+            forbidden = ("DROP ", "DELETE ", "TRUNCATE ", "ALTER ", "UPDATE ", "INSERT ", "GRANT ", "REVOKE ")
+            if (upper_sql.startswith("SELECT ") or upper_sql.startswith("WITH ")) and not any(
+                kw in upper_sql for kw in forbidden
+            ):
+                sql_params: dict[str, Any] = {
+                    "partner_id": run.partner_id,
+                    "product_code": (run.product_code or "DEFAULT").upper(),
+                    "campaign_code": (run.campaign_code or "").upper(),
+                }
+                for k, v in merged_settings.items():
+                    if isinstance(v, (str, int, float, bool)) or v is None:
+                        sql_params[k] = v
+                rows = db.execute(text(raw_sql), sql_params).mappings().all()
+                if rows:
+                    first_keys = set(rows[0].keys())
+                    if "external_customer_id" in first_keys and "external_customer_id" in df.columns:
+                        matched_ids = {
+                            str(r["external_customer_id"])
+                            for r in rows
+                            if r.get("external_customer_id") is not None
+                        }
+                        if "suppression_type" in first_keys:
+                            cur_status = "final_status" if "final_status" in df.columns else "_status"
+                            cur_reason = "_reason_code" if "_reason_code" in df.columns else "reason_code"
+                            if cur_status in df.columns and cur_reason in df.columns:
+                                is_hit = (pl.col(cur_status) != "REJECTED") & pl.col(
+                                    "external_customer_id"
+                                ).cast(pl.Utf8).is_in(list(matched_ids))
+                                df = df.with_columns(
+                                    pl.when(is_hit)
+                                    .then(pl.lit("REJECTED"))
+                                    .otherwise(pl.col(cur_status))
+                                    .alias(cur_status),
+                                    pl.when(is_hit)
+                                    .then(pl.lit("CUSTOM_SQL_SUPPRESSION"))
+                                    .otherwise(pl.col(cur_reason).cast(pl.Utf8))
+                                    .alias(cur_reason),
+                                )
+                        else:
+                            df = df.with_columns(
+                                pl.col("external_customer_id")
+                                .cast(pl.Utf8)
+                                .is_in(list(matched_ids))
+                                .alias(f"sql_matched_{cw.key}")
+                            )
+                    elif "zip5" in first_keys and "zip5" in df.columns:
+                        matched_zips = {str(r["zip5"]) for r in rows if r.get("zip5") is not None}
+                        df = df.with_columns(
+                            pl.col("zip5").cast(pl.Utf8).is_in(list(matched_zips)).alias(f"sql_matched_{cw.key}")
+                        )
+
+    new_reasons: dict[str, int] = {}
+    cur_status = "final_status" if "final_status" in df.columns else "_status"
+    cur_reason = "_reason_code" if "_reason_code" in df.columns else "reason_code"
+    if "source_row_id" in df.columns and cur_status in df.columns:
+        newly_rejected = df.filter(
+            (pl.col(cur_status) != ("MAILABLE" if cur_status == "final_status" else "ACTIVE"))
+            & (~pl.col("source_row_id").is_in(list(before_rejected_ids)))
+        )
+        if newly_rejected.height > 0:
+            if cur_reason in newly_rejected.columns:
+                for r in (
+                    newly_rejected.with_columns(
+                        pl.col(cur_reason).fill_null("CUSTOM_WIDGET_REJECTED").cast(pl.Utf8)
+                    )
+                    .group_by(cur_reason)
+                    .len()
+                    .iter_rows(named=True)
+                ):
+                    code = str(r[cur_reason])
+                    new_reasons[code] = new_reasons.get(code, 0) + int(r["len"])
+            else:
+                new_reasons["CUSTOM_WIDGET_REJECTED"] = newly_rejected.height
+    return df, new_reasons
+
+
 def execute_pipeline_for_run(
     db: Session,
     *,
@@ -517,14 +672,35 @@ def execute_pipeline_for_run(
     cfg = rule_set.config if rule_set else DEFAULT_RULE_CONFIG
     tolerances = rule_set.tolerances if rule_set else []
 
-    active_pipe = get_effective_pipeline_for_partner(db, run.partner_id)
+    active_pipe = _resolve_run_pipeline(db, run)
     csi_flags = get_partner_csi_map(db, run.partner_id)
     enabled_widgets: dict[str, dict[str, Any]] = {}
+    node_stage_map: dict[str, int] = {}
     if active_pipe is not None and active_pipe.nodes_json:
         for node in active_pipe.nodes_json:
             wkey = str(node.get("widget_key") or "")
             if wkey and node.get("enabled", True):
                 enabled_widgets[wkey] = dict(node.get("settings_override") or {})
+                if node.get("stage_number") is not None:
+                    node_stage_map[wkey] = max(1, min(7, int(node["stage_number"])))
+
+    custom_by_stage: dict[int, list[WidgetDefinition]] = {}
+    if active_pipe is not None and enabled_widgets:
+        custom_defs = (
+            db.query(WidgetDefinition)
+            .filter(
+                WidgetDefinition.key.in_(list(enabled_widgets.keys())),
+                WidgetDefinition.execution_mode.in_(
+                    [WidgetExecutionModeEnum.PYTHON, WidgetExecutionModeEnum.SQL]
+                ),
+                WidgetDefinition.status == WidgetStatusEnum.PUBLISHED,
+                WidgetDefinition.custom_code.is_not(None),
+            )
+            .all()
+        )
+        for cw in custom_defs:
+            st_num = node_stage_map.get(cw.key, max(1, min(7, int(cw.stage_number or 7))))
+            custom_by_stage.setdefault(st_num, []).append(cw)
 
     def _widget_on(key: str) -> bool:
         return active_pipe is None or not active_pipe.nodes_json or key in enabled_widgets
@@ -600,16 +776,26 @@ def execute_pipeline_for_run(
             return run
 
         run.total_in = df.height
+        df, cw1_reasons = _run_custom_widgets_for_stage(
+            db,
+            df=df,
+            stage_num=1,
+            custom_by_stage=custom_by_stage,
+            enabled_widgets=enabled_widgets,
+            csi_flags=csi_flags,
+            run=run,
+        )
+        cw1_rej = sum(cw1_reasons.values())
         _record_step_metric(
             db,
             run=run,
             step_name="intake",
             step_order=1,
             in_count=df.height,
-            passed_count=df.height,
+            passed_count=df.height - cw1_rej,
             changed_count=0,
-            rejected_count=0,
-            reason_counts={},
+            rejected_count=cw1_rej,
+            reason_counts=cw1_reasons,
             tolerances=tolerances,
         )
         _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "intake", df)
@@ -627,6 +813,11 @@ def execute_pipeline_for_run(
             df, val_reasons = step_validate(df, val_cfg)
         else:
             val_reasons = {}
+        df, cw2_reasons = _run_custom_widgets_for_stage(
+            db, df=df, stage_num=2, custom_by_stage=custom_by_stage, enabled_widgets=enabled_widgets, csi_flags=csi_flags, run=run
+        )
+        for k, v in cw2_reasons.items():
+            val_reasons[k] = val_reasons.get(k, 0) + v
         rej_cnt = sum(val_reasons.values())
         if _record_step_metric(
             db,
@@ -657,6 +848,11 @@ def execute_pipeline_for_run(
             df, cass_reasons, std_changed = step_standardise_and_cass(df, addr_ref_df, postal_cfg)
         else:
             cass_reasons, std_changed = {}, 0
+        df, cw3_reasons = _run_custom_widgets_for_stage(
+            db, df=df, stage_num=3, custom_by_stage=custom_by_stage, enabled_widgets=enabled_widgets, csi_flags=csi_flags, run=run
+        )
+        for k, v in cw3_reasons.items():
+            cass_reasons[k] = cass_reasons.get(k, 0) + v
         rej_cnt = sum(cass_reasons.values())
         if _record_step_metric(
             db,
@@ -685,15 +881,21 @@ def execute_pipeline_for_run(
             df, ncoa_reasons, moved_cnt = step_ncoa(df, movers_ref_df, ncoa_cfg)
         else:
             ncoa_reasons, moved_cnt = {}, 0
+        df, cw4_reasons = _run_custom_widgets_for_stage(
+            db, df=df, stage_num=4, custom_by_stage=custom_by_stage, enabled_widgets=enabled_widgets, csi_flags=csi_flags, run=run
+        )
+        for k, v in cw4_reasons.items():
+            ncoa_reasons[k] = ncoa_reasons.get(k, 0) + v
+        cw4_rej = sum(cw4_reasons.values())
         if _record_step_metric(
             db,
             run=run,
             step_name="postal_ncoa",
             step_order=4,
             in_count=in_cnt,
-            passed_count=in_cnt,
+            passed_count=in_cnt - cw4_rej,
             changed_count=moved_cnt,
-            rejected_count=0,
+            rejected_count=cw4_rej,
             reason_counts=ncoa_reasons,
             tolerances=tolerances,
             override_stop=override_stop,
@@ -718,6 +920,11 @@ def execute_pipeline_for_run(
             )
         else:
             dedupe_reasons = {}
+        df, cw5_reasons = _run_custom_widgets_for_stage(
+            db, df=df, stage_num=5, custom_by_stage=custom_by_stage, enabled_widgets=enabled_widgets, csi_flags=csi_flags, run=run
+        )
+        for k, v in cw5_reasons.items():
+            dedupe_reasons[k] = dedupe_reasons.get(k, 0) + v
         rej_cnt = sum(dedupe_reasons.values())
         if _record_step_metric(
             db,
@@ -801,6 +1008,11 @@ def execute_pipeline_for_run(
                 if mk not in supp_map:
                     supp_map[mk] = "DUP_CAMPAIGN_POOL"
         df, supp_reasons = step_suppress(df, supp_map, excl_states)
+        df, cw6_reasons = _run_custom_widgets_for_stage(
+            db, df=df, stage_num=6, custom_by_stage=custom_by_stage, enabled_widgets=enabled_widgets, csi_flags=csi_flags, run=run
+        )
+        for k, v in cw6_reasons.items():
+            supp_reasons[k] = supp_reasons.get(k, 0) + v
         rej_cnt = sum(supp_reasons.values())
         if _record_step_metric(
             db,
@@ -893,109 +1105,18 @@ def execute_pipeline_for_run(
             .alias("tracking_key")
         )
 
-    # Execute any published custom PYTHON or SQL widgets enabled in this partner's flowchart
-    if active_pipe is not None and enabled_widgets:
-        custom_defs = (
-            db.query(WidgetDefinition)
-            .filter(
-                WidgetDefinition.key.in_(list(enabled_widgets.keys())),
-                WidgetDefinition.execution_mode.in_(
-                    [WidgetExecutionModeEnum.PYTHON, WidgetExecutionModeEnum.SQL]
-                ),
-                WidgetDefinition.status == WidgetStatusEnum.PUBLISHED,
-                WidgetDefinition.custom_code.is_not(None),
-            )
-            .all()
-        )
-
-        def _safe_import(name: str, *args: Any, **kwargs: Any) -> Any:
-            if name in {"polars", "re", "math", "datetime"}:
-                return __import__(name, *args, **kwargs)
-            raise ImportError(f"Module '{name}' is not permitted in custom widgets")
-
-        for cw in custom_defs:
-            merged_settings = {**(cw.default_settings_json or {}), **(enabled_widgets.get(cw.key) or {})}
-            if cw.execution_mode == WidgetExecutionModeEnum.PYTHON:
-                ns: dict[str, Any] = {
-                    "pl": pl,
-                    "__builtins__": {
-                        "__import__": _safe_import,
-                        "len": len,
-                        "int": int,
-                        "str": str,
-                        "float": float,
-                        "bool": bool,
-                        "min": min,
-                        "max": max,
-                        "dict": dict,
-                        "list": list,
-                        "set": set,
-                        "tuple": tuple,
-                        "range": range,
-                        "enumerate": enumerate,
-                        "abs": abs,
-                        "round": round,
-                        "isinstance": isinstance,
-                    },
-                }
-                exec(compile(cw.custom_code or "", f"widget_{cw.key}", "exec"), ns)
-                fn = ns.get("transform")
-                if callable(fn):
-                    sig_len = len(inspect.signature(fn).parameters)
-                    df = fn(df, merged_settings, csi_flags) if sig_len >= 3 else fn(df, merged_settings)
-            elif cw.execution_mode == WidgetExecutionModeEnum.SQL:
-                raw_sql = (cw.custom_code or "").strip().rstrip(";")
-                upper_sql = re.sub(r"\s+", " ", raw_sql.upper()).strip()
-                forbidden = ("DROP ", "DELETE ", "TRUNCATE ", "ALTER ", "UPDATE ", "INSERT ", "GRANT ", "REVOKE ")
-                if (upper_sql.startswith("SELECT ") or upper_sql.startswith("WITH ")) and not any(
-                    kw in upper_sql for kw in forbidden
-                ):
-                    sql_params: dict[str, Any] = {
-                        "partner_id": run.partner_id,
-                        "product_code": (run.product_code or "DEFAULT").upper(),
-                        "campaign_code": (run.campaign_code or "").upper(),
-                    }
-                    for k, v in merged_settings.items():
-                        if isinstance(v, (str, int, float, bool)) or v is None:
-                            sql_params[k] = v
-                    rows = db.execute(text(raw_sql), sql_params).mappings().all()
-                    if rows:
-                        first_keys = set(rows[0].keys())
-                        if "external_customer_id" in first_keys and "external_customer_id" in df.columns:
-                            matched_ids = {
-                                str(r["external_customer_id"])
-                                for r in rows
-                                if r.get("external_customer_id") is not None
-                            }
-                            if "suppression_type" in first_keys:
-                                status_col = "final_status" if "final_status" in df.columns else "_status"
-                                reason_col = "_reason_code" if "_reason_code" in df.columns else "reason_code"
-                                if status_col in df.columns and reason_col in df.columns:
-                                    is_hit = (pl.col(status_col) != "REJECTED") & pl.col(
-                                        "external_customer_id"
-                                    ).cast(pl.Utf8).is_in(list(matched_ids))
-                                    df = df.with_columns(
-                                        pl.when(is_hit)
-                                        .then(pl.lit("REJECTED"))
-                                        .otherwise(pl.col(status_col))
-                                        .alias(status_col),
-                                        pl.when(is_hit)
-                                        .then(pl.lit("CUSTOM_SQL_SUPPRESSION"))
-                                        .otherwise(pl.col(reason_col).cast(pl.Utf8))
-                                        .alias(reason_col),
-                                    )
-                            else:
-                                df = df.with_columns(
-                                    pl.col("external_customer_id")
-                                    .cast(pl.Utf8)
-                                    .is_in(list(matched_ids))
-                                    .alias(f"sql_matched_{cw.key}")
-                                )
-                        elif "zip5" in first_keys and "zip5" in df.columns:
-                            matched_zips = {str(r["zip5"]) for r in rows if r.get("zip5") is not None}
-                            df = df.with_columns(
-                                pl.col("zip5").cast(pl.Utf8).is_in(list(matched_zips)).alias(f"sql_matched_{cw.key}")
-                            )
+    # Execute Stage-7 custom PYTHON or SQL widgets enabled in this partner's flowchart
+    df, cw7_reasons = _run_custom_widgets_for_stage(
+        db,
+        df=df,
+        stage_num=7,
+        custom_by_stage=custom_by_stage,
+        enabled_widgets=enabled_widgets,
+        csi_flags=csi_flags,
+        run=run,
+    )
+    for k, v in cw7_reasons.items():
+        sel_reasons[k] = sel_reasons.get(k, 0) + v
     over_cap = sum(sel_reasons.values())
     _record_step_metric(
         db,
@@ -1169,6 +1290,7 @@ def create_run_from_bytes(
     suppress_existing_customers: bool = True,
     suppress_prior_responders: bool = True,
     rule_set_id: int | None = None,
+    pipeline_id: int | None = None,
     job_suppression_list_id: int | None = None,
     job_suppression_list_ids: list[int] | None = None,
 ) -> Run:
@@ -1187,6 +1309,7 @@ def create_run_from_bytes(
         raw_storage_key="pending",
         status=RunStatusEnum.QUEUED,
         rule_set_id=rule_set_id,
+        pipeline_id=pipeline_id,
         suppress_existing_customers=suppress_existing_customers,
         suppress_prior_responders=suppress_prior_responders,
         job_suppression_list_id=job_suppression_list_id,
@@ -1340,7 +1463,7 @@ def export_run_csv_for_user(
         return raw_csv
     sep = ","
     if file_type == "mail":
-        pipe = get_effective_pipeline_for_partner(db, run.partner_id)
+        pipe = _resolve_run_pipeline(db, run)
         if pipe and pipe.nodes_json:
             out_node = next((n for n in pipe.nodes_json if n.get("widget_key") == "letter_shop_output" and n.get("enabled", True)), None)
             if out_node and str((out_node.get("settings_override") or {}).get("output_format", "")).upper() == "PIPE_DELIMITED":

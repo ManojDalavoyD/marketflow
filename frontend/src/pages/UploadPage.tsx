@@ -51,7 +51,10 @@ export function UploadPage() {
     runs: Array<{ id: number; partner_id: number; file_name: string; status: string; total_in: number; total_mailable: number; total_rejected: number }>
   } | null>(null)
   const [selectedIntakeId, setSelectedIntakeId] = useState(searchParams.get('intake_id') || '')
-  const [activePipeline, setActivePipeline] = useState<{ name: string; version: number; activeCount: number } | null>(null)
+  const [partnerPipelines, setPartnerPipelines] = useState<
+    Array<{ id: number; name: string; version: number; status: string; activeCount: number }>
+  >([])
+  const [selectedPipelineId, setSelectedPipelineId] = useState('')
   const [layouts, setLayouts] = useState<LayoutItem[]>([])
   const [layoutsLoading, setLayoutsLoading] = useState(true)
   const [ruleSets, setRuleSets] = useState<RuleSetItem[]>([])
@@ -158,19 +161,21 @@ export function UploadPage() {
     )
       .then((pipes) => {
         if (cancelled) return
-        const pub = pipes.find((p) => p.status === 'PUBLISHED')
-        setActivePipeline(
-          pub
-            ? {
-                name: pub.name,
-                version: pub.version,
-                activeCount: pub.nodes_json.filter((n) => n.enabled).length,
-              }
-            : null,
-        )
+        const mapped = pipes.map((p) => ({
+          id: p.id,
+          name: p.name,
+          version: p.version,
+          status: p.status,
+          activeCount: (p.nodes_json || []).filter((n) => n.enabled).length,
+        }))
+        setPartnerPipelines(mapped)
+        setSelectedPipelineId('')
       })
       .catch(() => {
-        if (!cancelled) setActivePipeline(null)
+        if (!cancelled) {
+          setPartnerPipelines([])
+          setSelectedPipelineId('')
+        }
       })
 
     return () => {
@@ -230,6 +235,9 @@ export function UploadPage() {
       fd.append('received_date', receivedDate)
       fd.append('suppress_existing_customers', String(suppressExisting))
       fd.append('suppress_prior_responders', String(suppressPrior))
+      if (selectedPipelineId) {
+        fd.append('pipeline_id', selectedPipelineId)
+      }
       if (ruleMode === 'existing' && selectedRuleSetId) {
         fd.append('rule_set_id', selectedRuleSetId)
       } else if (ruleMode === 'new') {
@@ -346,6 +354,9 @@ export function UploadPage() {
       fd.append('received_date', receivedDate)
       fd.append('suppress_existing_customers', String(suppressExisting))
       fd.append('suppress_prior_responders', String(suppressPrior))
+      if (selectedPipelineId) {
+        fd.append('pipeline_id', selectedPipelineId)
+      }
       if (ruleMode === 'existing' && selectedRuleSetId) {
         fd.append('rule_set_id', selectedRuleSetId)
       }
@@ -857,16 +868,31 @@ export function UploadPage() {
                 backgroundColor: 'var(--color-bg)',
                 display: 'flex',
                 justifyContent: 'space-between',
-                alignItems: 'center',
+                alignItems: 'flex-end',
                 gap: 12,
                 flexWrap: 'wrap',
               }}
             >
-              <div style={{ fontSize: 12 }}>
-                <strong>Active Partner Pipeline:</strong>{' '}
-                {activePipeline
-                  ? `${activePipeline.name} (v${activePipeline.version} · ${activePipeline.activeCount} active widgets)`
-                  : 'Default 7-Stage Pipeline'}
+              <div style={{ flex: 1, minWidth: 240 }}>
+                <Select
+                  label="Partner Pipeline Flowchart"
+                  value={selectedPipelineId}
+                  onChange={(e) => setSelectedPipelineId(e.target.value)}
+                >
+                  <option value="">
+                    {(() => {
+                      const pub = partnerPipelines.find((p) => p.status === 'PUBLISHED')
+                      return pub
+                        ? `Auto (Active: ${pub.name} v${pub.version} · ${pub.activeCount} widgets)`
+                        : 'Auto (Default 7-Stage Pipeline)'
+                    })()}
+                  </option>
+                  {partnerPipelines.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      #{p.id} · {p.name} (v{p.version} · {p.status} · {p.activeCount} widgets)
+                    </option>
+                  ))}
+                </Select>
               </div>
               <Button type="button" size="sm" variant="secondary" onClick={() => navigate('/pipeline-designer')}>
                 Customize Flowchart
