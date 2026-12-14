@@ -270,20 +270,119 @@ export function VersionsArchivePage() {
               </span>
               <span style={{ color: 'var(--color-text-secondary)' }}>{inspectItem.summary}</span>
             </div>
-            <pre
+            <div
               style={{
-                maxHeight: 320,
-                overflow: 'auto',
-                padding: 12,
-                borderRadius: 8,
-                backgroundColor: '#F8FAFC',
-                border: '1px solid var(--color-border)',
-                fontSize: 11,
-                lineHeight: 1.45,
+                maxHeight: 380,
+                overflowY: 'auto',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 12,
+                fontSize: 12,
               }}
             >
-              {JSON.stringify(inspectItem.details, null, 2)}
-            </pre>
+              {Array.isArray((inspectItem.details as Record<string, unknown>)?.nodes) ? (
+                <div className="mf-table-wrap">
+                  <table className="mf-table">
+                    <thead>
+                      <tr>
+                        <th>Order</th>
+                        <th>Stage</th>
+                        <th>Widget</th>
+                        <th>Status</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {((inspectItem.details as Record<string, unknown>).nodes as Array<Record<string, unknown>>).map((n, idx) => (
+                        <tr key={idx}>
+                          <td>{idx + 1}</td>
+                          <td>Stage {String(n.stage_number ?? '—')}</td>
+                          <td style={{ fontWeight: 600 }}>{String(n.label || n.widget_key || 'Widget')}</td>
+                          <td>
+                            <StatusBadge status={n.enabled === false ? 'PAUSED' : 'ACTIVE'} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))',
+                      gap: 10,
+                      padding: 12,
+                      borderRadius: 8,
+                      backgroundColor: '#F8FAFC',
+                      border: '1px solid var(--color-border)',
+                    }}
+                  >
+                    {Object.entries((inspectItem.details || {}) as Record<string, unknown>)
+                      .filter(([, v]) => v === null || typeof v !== 'object')
+                      .map(([k, v]) => (
+                        <div key={k}>
+                          <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', textTransform: 'capitalize' }}>
+                            {k.replace(/_/g, ' ')}
+                          </div>
+                          <div style={{ fontWeight: 600 }}>{v === null || v === undefined ? '—' : String(v)}</div>
+                        </div>
+                      ))}
+                  </div>
+                  {Object.entries((inspectItem.details || {}) as Record<string, unknown>)
+                    .filter(([, v]) => v !== null && typeof v === 'object')
+                    .map(([section, val]) => (
+                      <div
+                        key={section}
+                        style={{
+                          padding: 12,
+                          borderRadius: 8,
+                          backgroundColor: '#F8FAFC',
+                          border: '1px solid var(--color-border)',
+                        }}
+                      >
+                        <div style={{ fontWeight: 700, marginBottom: 6, textTransform: 'capitalize', color: 'var(--color-navy)' }}>
+                          {section.replace(/_/g, ' ')}
+                        </div>
+                        {Array.isArray(val) ? (
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                            {val.length === 0 ? (
+                              <span style={{ color: 'var(--color-text-secondary)' }}>None</span>
+                            ) : (
+                              val.map((row, idx) => (
+                                <div key={idx} style={{ padding: '4px 8px', background: '#FFF', borderRadius: 6, border: '1px solid var(--color-border)' }}>
+                                  {typeof row === 'object' && row !== null
+                                    ? Object.entries(row as Record<string, unknown>)
+                                        .map(([rk, rv]) => `${rk.replace(/_/g, ' ')}: ${String(rv)}`)
+                                        .join(' · ')
+                                    : String(row)}
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        ) : (
+                          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 8 }}>
+                            {Object.entries(val as Record<string, unknown>).map(([sk, sv]) => (
+                              <div key={sk}>
+                                <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', textTransform: 'capitalize' }}>
+                                  {sk.replace(/_/g, ' ')}
+                                </div>
+                                <div style={{ fontWeight: 600 }}>
+                                  {typeof sv === 'object' && sv !== null
+                                    ? Object.entries(sv as Record<string, unknown>)
+                                        .map(([ik, iv]) => `${ik}: ${String(iv)}`)
+                                        .join(', ')
+                                    : String(sv ?? '—')}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
               {canEdit && inspectItem.status !== 'ARCHIVED' && (
                 <Button variant="secondary" onClick={() => handleArchive(inspectItem)}>
