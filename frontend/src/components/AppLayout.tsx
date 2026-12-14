@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { NavLink, useLocation } from 'react-router-dom'
 import {
   Activity,
+  Archive,
   BarChart3,
   Blocks,
   Building2,
@@ -31,6 +32,7 @@ const NAV_ITEMS = [
   { to: '/approvals', label: 'Approvals', icon: CheckSquare },
   { to: '/suppression', label: 'Suppression', icon: ShieldBan },
   { to: '/rules', label: 'Rules & Sandbox', icon: Sliders },
+  { to: '/versions', label: 'Versions & Archive', icon: Archive },
   { to: '/partners', label: 'Partners', icon: Building2 },
   { to: '/admin', label: 'Admin & Operations', icon: Activity },
 ]
