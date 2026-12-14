@@ -427,7 +427,7 @@ export function PipelineDesignerPage() {
               value={paletteSearch}
               onChange={(e) => setPaletteSearch(e.target.value)}
             />
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 510, overflowY: 'auto' }}>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 510, minHeight: 0, overflowY: 'auto' }}>
               {[1, 2, 3, 4, 5, 6, 7].map((stageNum) => {
                 const stageInfo = STAGE_ACCENTS[stageNum]
                 const stageWidgets = filteredPalette.filter((w) => w.stage_number === stageNum)
@@ -437,6 +437,7 @@ export function PipelineDesignerPage() {
                   <div
                     key={stageNum}
                     style={{
+                      flexShrink: 0,
                       border: '1px solid var(--color-border)',
                       borderRadius: 8,
                       overflow: 'hidden',
