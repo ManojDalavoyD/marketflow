@@ -61,9 +61,8 @@ export function IntakePage() {
   const [campaigns, setCampaigns] = useState<CampaignOption[]>([])
   const [partnerId, setPartnerId] = useState('')
   const [campaignCode, setCampaignCode] = useState('')
-  const [configuredName, setConfiguredName] = useState('')
+  const [receivedDate, setReceivedDate] = useState(new Date().toLocaleDateString('en-CA'))
   const [validHours, setValidHours] = useState('48')
-  const [markReadyOnUpload, setMarkReadyOnUpload] = useState(false)
   const [file, setFile] = useState<File | null>(null)
   const [checking, setChecking] = useState(false)
   const [result, setResult] = useState<IntakeCheckResult | null>(null)
@@ -152,9 +151,10 @@ export function IntakePage() {
           ),
         }),
       })
-      notify('success', 'Saved reusable partner layout map')
+      notify('success', 'Saved reusable partner layout map — incomplete files re-evaluated')
       const updated = await apiRequest<LayoutItem[]>(`/api/v1/partners/${partnerId}/layouts`)
       setLayouts(updated)
+      loadHistory()
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Invalid layout JSON')
     }
@@ -241,9 +241,8 @@ export function IntakePage() {
       const fd = new FormData()
       fd.append('partner_id', partnerId)
       if (campaignCode) fd.append('campaign_code', campaignCode)
-      if (configuredName.trim()) fd.append('configured_name', configuredName.trim())
+      if (receivedDate) fd.append('received_date', receivedDate)
       if (validHours) fd.append('valid_hours', validHours)
-      fd.append('mark_ready', String(Boolean(markReadyOnUpload && configuredName.trim())))
       fd.append('file', file)
       const res = await apiRequest<IntakeCheckResult>('/api/v1/intake/check', {
         method: 'POST',
@@ -322,29 +321,34 @@ export function IntakePage() {
             <FileDropzone file={file} onFileSelect={setFile} />
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
-              <Input
-                label="Configured File Name (required for Ready)"
-                placeholder="e.g. JPMorgan Q4 Wave 3"
-                value={configuredName}
-                onChange={(e) => setConfiguredName(e.target.value)}
-              />
+              <Input label="Received Date" type="date" value={receivedDate} onChange={(e) => setReceivedDate(e.target.value)} required />
               <Select label="Time Limit to Use in Job" value={validHours} onChange={(e) => setValidHours(e.target.value)}>
                 <option value="24">24 Hours</option>
                 <option value="48">48 Hours (2 Days)</option>
                 <option value="72">72 Hours (3 Days)</option>
                 <option value="168">7 Days (168 Hours)</option>
-                <option value="">No Expiry Limit</option>
+                <option value="0">No Expiry Limit</option>
               </Select>
             </div>
 
-            <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-              <input
-                type="checkbox"
-                checked={markReadyOnUpload}
-                onChange={(e) => setMarkReadyOnUpload(e.target.checked)}
-              />
-              Mark <strong>Ready</strong> immediately after validation (leave unchecked to stage as <strong>Incomplete</strong> &amp; configure layout first)
-            </label>
+            <div
+              style={{
+                padding: '8px 12px',
+                borderRadius: 6,
+                backgroundColor: '#F8FAFC',
+                border: '1px solid var(--color-border)',
+                fontSize: 12,
+                color: 'var(--color-text-secondary)',
+              }}
+            >
+              Auto Standard Name:{' '}
+              <strong style={{ fontFamily: 'monospace', color: 'var(--color-navy)' }}>
+                {receivedDate || 'YYYY-MM-DD'}_{partners.find((p) => String(p.id) === partnerId)?.code || 'BANK'}_{campaignCode || 'GENERAL'}
+              </strong>
+              <div style={{ fontSize: 11, marginTop: 2 }}>
+                Readiness becomes <strong>READY</strong> automatically only when all file checks + required column mapping pass.
+              </div>
+            </div>
 
             <Button type="submit" loading={checking}>
               <FileCheck2 size={15} /> Validate &amp; Stage for Intake
@@ -401,13 +405,12 @@ export function IntakePage() {
                     type="button"
                     variant="secondary"
                     onClick={() => {
-                      setEditingId(result.id)
-                      setEditConfigName(result.configured_name || result.file_name.replace(/\.[^.]+$/, ''))
-                      setEditValidHours('48')
-                      setEditCampaignCode(result.campaign_code || '')
+                      setPartnerId(String(result.partner_id))
+                      applyHeadersToMapper(result.detected_headers || [])
+                      notify('info', 'Map required columns below and Save Layout to automatically mark Ready')
                     }}
                   >
-                    Configure &amp; Mark Ready
+                    Map Columns Below ↓
                   </Button>
                 ) : null}
               </div>
@@ -594,7 +597,7 @@ export function IntakePage() {
             }}
           >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <strong style={{ fontSize: 13 }}>Configure Staged File #{editingId}</strong>
+              <strong style={{ fontSize: 13 }}>Renew Time Limit / Campaign for #{editingId}</strong>
               <button
                 type="button"
                 onClick={() => setEditingId(null)}
@@ -605,10 +608,9 @@ export function IntakePage() {
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10 }}>
               <Input
-                label="Configured File Name *"
+                label="Auto Standard Name (Read-only)"
                 value={editConfigName}
-                onChange={(e) => setEditConfigName(e.target.value)}
-                placeholder="e.g. JPMorgan Q4 Wave 3"
+                disabled
               />
               <Select label="Time Limit to Use in Job" value={editValidHours} onChange={(e) => setEditValidHours(e.target.value)}>
                 <option value="24">24 Hours</option>
@@ -628,10 +630,7 @@ export function IntakePage() {
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <Button size="sm" loading={savingConfig} onClick={() => handleSaveIntakeConfig(editingId, true)}>
-                Save &amp; Mark Ready
-              </Button>
-              <Button size="sm" variant="secondary" loading={savingConfig} onClick={() => handleSaveIntakeConfig(editingId, false)}>
-                Save as Incomplete (Not Ready)
+                Save Time Limit
               </Button>
             </div>
           </div>
@@ -642,7 +641,7 @@ export function IntakePage() {
               <tr>
                 <th>ID</th>
                 <th>Partner</th>
-                <th>Configured Name / File</th>
+                <th>Standard Name / File</th>
                 <th>Campaign</th>
                 <th>Rows / Cols</th>
                 <th>Time Limit</th>

@@ -519,6 +519,56 @@ def get_partner_csi_map(db: Session, partner_id: int) -> dict[str, Any]:
     return {r.flag_key: r.flag_value for r in rows}
 
 
+def is_layout_mapping_complete(
+    db: Session,
+    partner_id: int,
+    detected_headers: list[str] | None,
+) -> tuple[bool, list[str]]:
+    """Verify the partner's active PartnerLayout maps all required canonical fields present in the file."""
+    from app.models.partner import PartnerLayout
+
+    layout = (
+        db.query(PartnerLayout)
+        .filter(PartnerLayout.partner_id == partner_id, PartnerLayout.is_active.is_(True))
+        .order_by(PartnerLayout.version.desc(), PartnerLayout.id.desc())
+        .first()
+    )
+    if not layout or not layout.column_map:
+        return False, ["No active Partner Layout configured"]
+
+    required_canonical = {"first_name", "last_name", "address_line_1", "city", "state", "zip"}
+    header_set = {str(h).strip().lower() for h in (detected_headers or []) if str(h).strip()}
+    mapped_canonical: set[str] = set()
+    for src_col, target_field in layout.column_map.items():
+        if not target_field:
+            continue
+        if not header_set or str(src_col).strip().lower() in header_set:
+            mapped_canonical.add(str(target_field).strip())
+    missing = sorted(required_canonical - mapped_canonical)
+    return len(missing) == 0, missing
+
+
+def recheck_incomplete_intakes_for_partner(db: Session, partner_id: int) -> int:
+    """Auto-promote INCOMPLETE staged files to READY once an active PartnerLayout covers their headers."""
+    pending = (
+        db.query(IntakeCheck)
+        .filter(
+            IntakeCheck.partner_id == partner_id,
+            IntakeCheck.status == IntakeCheckStatusEnum.READY_FOR_INTAKE,
+            IntakeCheck.is_configured_ready.is_(False),
+        )
+        .all()
+    )
+    promoted = 0
+    for rec in pending:
+        ok, _ = is_layout_mapping_complete(db, partner_id, rec.detected_headers)
+        if ok:
+            rec.is_configured_ready = True
+            rec.message = f"File validated & mapped ({rec.row_count_preview:,} rows, {rec.column_count} columns) — Ready for New Job."
+            promoted += 1
+    return promoted
+
+
 def run_intake_precheck(
     db: Session,
     *,
@@ -526,9 +576,8 @@ def run_intake_precheck(
     file_name: str,
     raw_bytes: bytes,
     campaign_code: str | None = None,
-    configured_name: str | None = None,
-    valid_hours: int | None = None,
-    mark_ready: bool = True,
+    received_date: str | None = None,
+    valid_hours: int | None = 48,
     expected_pattern: str | None = None,
     delimiter: str | None = None,
     encoding: str | None = None,
@@ -658,12 +707,29 @@ def run_intake_precheck(
     if not dup_ok:
         passed_all = False
 
-    status_val = IntakeCheckStatusEnum.READY_FOR_INTAKE if passed_all else IntakeCheckStatusEnum.REJECTED
-    msg = (
-        f"File ready for intake ({row_preview:,} rows, {col_count} columns detected)."
-        if passed_all
-        else "File rejected at intake: " + "; ".join(c["detail"] for c in checks if not c["passed"])
+    from datetime import datetime, timedelta, timezone
+
+    mapping_ok, missing_fields = is_layout_mapping_complete(db, partner_id, headers)
+    checks.append(
+        {
+            "check": "Column Layout Mapping",
+            "passed": mapping_ok,
+            "detail": (
+                "All required canonical fields mapped by active Partner Layout"
+                if mapping_ok
+                else f"Incomplete mapping — missing: {', '.join(missing_fields)}"
+            ),
+        }
     )
+
+    status_val = IntakeCheckStatusEnum.READY_FOR_INTAKE if passed_all else IntakeCheckStatusEnum.REJECTED
+    ready_flag = bool(passed_all and mapping_ok)
+    if not passed_all:
+        msg = "File rejected at intake: " + "; ".join(c["detail"] for c in checks if not c["passed"])
+    elif ready_flag:
+        msg = f"File ready for intake ({row_preview:,} rows, {col_count} columns) — mapped & Ready for New Job."
+    else:
+        msg = f"File validated ({row_preview:,} rows, {col_count} cols) — INCOMPLETE: map required columns below to mark Ready."
 
     staged_key: str | None = None
     if passed_all:
@@ -672,21 +738,23 @@ def run_intake_precheck(
         staged_key = f"intake_staged/partner_{partner_id}/{sha256[:12]}_{safe_name}"
         store.put_bytes(settings.s3_bucket_landing, staged_key, raw_bytes)
 
-    from datetime import datetime, timedelta, timezone
-
-    clean_cfg_name = configured_name.strip() if configured_name and configured_name.strip() else None
-    expires_dt = (
-        datetime.now(timezone.utc) + timedelta(hours=int(valid_hours))
-        if valid_hours and int(valid_hours) > 0
-        else None
+    partner_obj = db.query(Partner).filter(Partner.id == partner_id).first()
+    bank_tag = (partner_obj.code if partner_obj else f"PARTNER_{partner_id}").upper().strip()
+    camp_tag = campaign_code.upper().strip() if campaign_code and campaign_code.strip() else "GENERAL"
+    date_tag = (
+        received_date.strip()
+        if received_date and received_date.strip()
+        else datetime.now(timezone.utc).strftime("%Y-%m-%d")
     )
-    ready_flag = bool(passed_all and mark_ready)
+    std_name = f"{date_tag}_{bank_tag}_{camp_tag}"[:128]
+    ttl_hours = 48 if valid_hours is None else int(valid_hours)
+    expires_dt = datetime.now(timezone.utc) + timedelta(hours=ttl_hours) if ttl_hours > 0 else None
 
     rec = IntakeCheck(
         partner_id=partner_id,
         campaign_code=campaign_code.upper().strip() if campaign_code and campaign_code.strip() else None,
         file_name=file_name,
-        configured_name=clean_cfg_name,
+        configured_name=std_name,
         expires_at=expires_dt,
         is_configured_ready=ready_flag,
         file_size_bytes=size_bytes,
