@@ -11,7 +11,11 @@ from app.models.ingestion import RunSchedule
 from app.models.user import RoleEnum, User
 from app.services.audit_service import log_audit_event
 from app.services.intake_service import poll_all_partners_landing
-from app.services.operations_service import execute_retention_purge, get_operational_metrics
+from app.services.operations_service import (
+    cleanup_expired_records,
+    execute_retention_purge,
+    get_operational_metrics,
+)
 
 router = APIRouter(prefix="/api/v1/operations", tags=["operations"])
 
@@ -97,4 +101,18 @@ def purge_expired_data(
         db,
         actor=admin_user,
         retention_days_override=payload.retention_days_override,
+    )
+
+
+@router.post("/cleanup-expired")
+def cleanup_expired_rds_records(
+    campaign_grace_days: int = 7,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS)),
+) -> dict[str, int]:
+    """Delete expired staged intake files and expired campaigns (past end_date + grace days) from RDS."""
+    return cleanup_expired_records(
+        db,
+        actor=current_user,
+        campaign_grace_days=campaign_grace_days,
     )

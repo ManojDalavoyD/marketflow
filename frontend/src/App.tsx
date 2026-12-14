@@ -5,6 +5,7 @@ import { ROUTE_ROLES } from './config/rbac'
 import { AuthProvider, useAuth, type RoleName } from './context/AuthContext'
 import { AdminOpsPage } from './pages/AdminOpsPage'
 import { ApprovalsPage } from './pages/ApprovalsPage'
+import { BankPipelinesPage } from './pages/BankPipelinesPage'
 import { CampaignsPage } from './pages/CampaignsPage'
 import { DashboardPage } from './pages/DashboardPage'
 import { DbmReportsPage } from './pages/DbmReportsPage'
@@ -57,6 +58,14 @@ function ProtectedRoutes() {
           element={
             <RequireRole allowed={ROUTE_ROLES['/pipeline-designer']}>
               <PipelineDesignerPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/bank-pipelines"
+          element={
+            <RequireRole allowed={ROUTE_ROLES['/bank-pipelines']}>
+              <BankPipelinesPage />
             </RequireRole>
           }
         />
