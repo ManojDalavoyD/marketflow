@@ -149,3 +149,22 @@ class SeedDecoyAddress(Base):
     state: Mapped[str] = mapped_column(String(8))
     zip5: Mapped[str] = mapped_column(String(10))
     seed_tag: Mapped[str] = mapped_column(String(64), default="SEED_QA")
+
+
+class ArchivedVersionRecord(Base):
+    """Audit & snapshot table in Company RDS recording archived and deleted versions of pipelines, rulesets, and suppression lists."""
+
+    __tablename__ = "archived_version_records"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    entity_type: Mapped[str] = mapped_column(String(32), index=True)  # pipeline | rule_set | suppression_list
+    entity_id: Mapped[int] = mapped_column(Integer, index=True)
+    partner_id: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(128))
+    version: Mapped[int] = mapped_column(Integer, default=1)
+    action: Mapped[str] = mapped_column(String(24), default="ARCHIVED")  # ARCHIVED | DELETED
+    snapshot_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    actor_email: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )

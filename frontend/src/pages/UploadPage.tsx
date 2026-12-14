@@ -184,7 +184,9 @@ export function UploadPage() {
       if (cfg.match_key_preset === 'strict' || cfg.match_key_preset === 'standard' || cfg.match_key_preset === 'relaxed') {
         setMatchKeyPreset(cfg.match_key_preset)
       }
-      if (typeof cfg.household_mode === 'boolean') {
+      if (cfg.dedupe_level === 'household' || cfg.dedupe_level === 'individual') {
+        setDedupeLevel(cfg.dedupe_level)
+      } else if (typeof cfg.household_mode === 'boolean') {
         setDedupeLevel(cfg.household_mode ? 'household' : 'individual')
       }
       if (
@@ -709,7 +711,7 @@ export function UploadPage() {
                     )}
                   </div>
                   <div style={{ fontSize: 11, color: '#1E40AF' }}>
-                    Pipeline defaults are synced to the right. Any Rule Set or Suppression edits apply <strong>temporarily to this job only</strong>.
+                    Pipeline defaults are synced to the right. Any Rule Set or Suppression edits apply <strong>only to this run</strong>.
                   </div>
                 </div>
               )
@@ -778,7 +780,7 @@ export function UploadPage() {
                   }
                 }}
               />
-              Temporarily override Rules &amp; Suppression for this job only?
+              Override rules &amp; suppression for this run?
             </label>
 
             {overrideForJob && (

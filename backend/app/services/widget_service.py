@@ -252,13 +252,13 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
         "data_owner": "MarketFlow Pipeline",
         "default_settings_json": {
             "match_key_preset": "strict",
-            "household_mode": True,
+            "dedupe_level": "household",
             "survivorship": "most_recent_then_most_complete",
             "dedupe_stop_pct": 15.0,
         },
         "settings_schema_json": [
             {"key": "match_key_preset", "label": "Match Key Preset", "field_type": "select", "options": ["strict", "standard", "relaxed"]},
-            {"key": "household_mode", "label": "1 Mail Per Household (Roof)", "field_type": "boolean"},
+            {"key": "dedupe_level", "label": "Deduplication Level (Household vs Individual)", "field_type": "select", "options": ["household", "individual"]},
             {"key": "survivorship", "label": "Winner Rule", "field_type": "select", "options": ["most_recent_then_most_complete", "most_complete", "highest_propensity"]},
             {"key": "dedupe_stop_pct", "label": "Dedupe Stop Threshold (%)", "field_type": "number"},
         ],

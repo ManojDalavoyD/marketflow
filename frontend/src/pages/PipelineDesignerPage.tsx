@@ -84,7 +84,7 @@ interface PartnerSourcesSummary {
   layouts: Array<{ id: number; name: string; version: number; is_active: boolean }>
   ruleSets: Array<{ id: number; name: string; version: number; status: string }>
   campaigns: Array<{ id: number; campaign_code: string; product_code: string; target_mail_volume: number | null }>
-  suppressions: Array<{ id: number; name: string; list_type: string; record_count: number }>
+  suppressions: Array<{ id: number; name: string; list_type: string; version?: number; record_count: number }>
 }
 
 const STAGE_ACCENTS: Record<number, { color: string; bg: string; label: string }> = {
@@ -145,6 +145,7 @@ export function PipelineDesignerPage() {
   const [pan, setPan] = useState({ x: 16, y: 12 })
   const [dragging, setDragging] = useState(false)
   const dragStartRef = useRef<{ x: number; y: number } | null>(null)
+  const [inspectPipeId, setInspectPipeId] = useState<number | null>(null)
 
   useEffect(() => {
     apiRequest<WidgetDef[]>('/api/v1/widgets').then((wList) => {
@@ -804,6 +805,48 @@ export function PipelineDesignerPage() {
                   <div><strong>Owner:</strong> {selectedDef.data_owner}</div>
                 </div>
 
+                {selectedNode.widget_key === 'client_rules' && (
+                  <Select
+                    label="Predefined RuleSet Version (Optional)"
+                    value={String(selectedNode.settings_override?.preset_rule_set_id ?? '')}
+                    disabled={!canEditDraft}
+                    onChange={(e) =>
+                      updateNodeSetting(
+                        selectedNode.node_id,
+                        'preset_rule_set_id',
+                        e.target.value ? Number(e.target.value) : null,
+                      )
+                    }
+                  >
+                    <option value="">Auto (Active Partner / Global RuleSet)</option>
+                    {sources.ruleSets.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        v{r.version} · {r.name} ({r.status})
+                      </option>
+                    ))}
+                  </Select>
+                )}
+                {selectedNode.widget_key === 'client_suppression' && (
+                  <Select
+                    label="Predefined Suppression List Version (Optional)"
+                    value={String(selectedNode.settings_override?.preset_suppression_list_id ?? '')}
+                    disabled={!canEditDraft}
+                    onChange={(e) =>
+                      updateNodeSetting(
+                        selectedNode.node_id,
+                        'preset_suppression_list_id',
+                        e.target.value ? Number(e.target.value) : null,
+                      )
+                    }
+                  >
+                    <option value="">Default Active Product Suppression Lists</option>
+                    {sources.suppressions.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        v{s.version ?? 1} · {s.name} ({s.list_type} · {s.record_count} rows)
+                      </option>
+                    ))}
+                  </Select>
+                )}
                 {selectedDef.settings_schema_json.length === 0 ? (
                   <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
                     No extra parameters needed for this widget.
@@ -1023,38 +1066,65 @@ export function PipelineDesignerPage() {
           {showHistory ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
         </button>
         {showHistory && (
-          <div style={{ padding: '0 16px 14px', display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-            {pipelines.map((p) => (
-              <div
-                key={p.id}
-                style={{
-                  padding: '8px 12px',
-                  borderRadius: 8,
-                  border: p.id === activePipeId ? '1px solid var(--color-primary)' : '1px solid var(--color-border)',
-                  backgroundColor: 'var(--color-bg)',
-                  fontSize: 12,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 10,
-                }}
-              >
-                <div>
-                  <strong>{p.name}</strong> · v{p.version} ({p.status})
-                </div>
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => {
-                    setActivePipeId(p.id)
-                    setPipeName(p.name)
-                    setNodes(p.nodes_json.map((n, i) => ({ ...n, order: i + 1 })))
-                    setSelectedNodeId(p.nodes_json[0]?.node_id || null)
+          <div style={{ padding: '0 16px 14px', display: 'flex', flexDirection: 'column', gap: 10 }}>
+            <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+              {pipelines.map((p) => (
+                <div
+                  key={p.id}
+                  style={{
+                    padding: '8px 12px',
+                    borderRadius: 8,
+                    border: p.id === activePipeId ? '1px solid var(--color-primary)' : '1px solid var(--color-border)',
+                    backgroundColor: 'var(--color-bg)',
+                    fontSize: 12,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 8,
                   }}
                 >
-                  Load
-                </Button>
-              </div>
-            ))}
+                  <div>
+                    <strong>{p.name}</strong> · v{p.version} ({p.status}) · {p.nodes_json.filter((n) => n.enabled).length} active
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    title="View version details"
+                    onClick={() => setInspectPipeId(inspectPipeId === p.id ? null : p.id)}
+                  >
+                    ⓘ
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => {
+                      setActivePipeId(p.id)
+                      setPipeName(p.name)
+                      setNodes(p.nodes_json.map((n, i) => ({ ...n, order: i + 1 })))
+                      setSelectedNodeId(p.nodes_json[0]?.node_id || null)
+                    }}
+                  >
+                    Load
+                  </Button>
+                </div>
+              ))}
+              <Button size="sm" variant="secondary" onClick={() => navigate('/versions')}>
+                Manage Active &amp; Archived Versions →
+              </Button>
+            </div>
+            {inspectPipeId !== null && (() => {
+              const target = pipelines.find((p) => p.id === inspectPipeId)
+              if (!target) return null
+              return (
+                <div style={{ padding: 10, borderRadius: 8, backgroundColor: '#F8FAFC', border: '1px solid var(--color-border)', fontSize: 11 }}>
+                  <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                    Version Details: {target.name} v{target.version} ({target.status})
+                  </div>
+                  <div style={{ color: 'var(--color-text-secondary)' }}>
+                    Steps: {target.nodes_json.map((n) => `${n.widget_key}${n.enabled ? '' : ' (SKIP)'}`).join(' → ')}
+                  </div>
+                </div>
+              )
+            })()}
           </div>
         )}
       </div>
