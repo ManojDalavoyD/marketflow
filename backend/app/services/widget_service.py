@@ -460,9 +460,43 @@ def seed_widgets_and_pipelines(db: Session) -> None:
                 )
         dead_keys = {"universe_assembly", "merge_streams"}
         db.query(WidgetDefinition).filter(WidgetDefinition.key.in_(list(dead_keys))).delete(synchronize_session=False)
+        mm_spec = next(w for w in CANONICAL_WIDGETS if w["key"] == "member_match")
+        pm_spec = next(w for w in CANONICAL_WIDGETS if w["key"] == "prospect_member_split")
         for pipe in db.query(PartnerPipeline).all():
-            if isinstance(pipe.nodes_json, list) and any(n.get("widget_key") in dead_keys for n in pipe.nodes_json):
-                cleaned = [n for n in pipe.nodes_json if n.get("widget_key") not in dead_keys]
+            if not isinstance(pipe.nodes_json, list):
+                continue
+            changed = any(n.get("widget_key") in dead_keys for n in pipe.nodes_json)
+            cleaned = [dict(n) for n in pipe.nodes_json if n.get("widget_key") not in dead_keys]
+            existing_keys = {n.get("widget_key") for n in cleaned}
+            to_insert: list[dict[str, Any]] = []
+            if "member_match" not in existing_keys:
+                to_insert.append(
+                    {
+                        "node_id": "node_member_match",
+                        "widget_key": "member_match",
+                        "stage_number": 4,
+                        "enabled": True,
+                        "order": 7,
+                        "settings_override": dict(mm_spec["default_settings_json"]),
+                    }
+                )
+            if "prospect_member_split" not in existing_keys:
+                to_insert.append(
+                    {
+                        "node_id": "node_prospect_member_split",
+                        "widget_key": "prospect_member_split",
+                        "stage_number": 4,
+                        "enabled": True,
+                        "order": 8,
+                        "settings_override": dict(pm_spec["default_settings_json"]),
+                    }
+                )
+            if to_insert:
+                changed = True
+                ml_idx = next((i for i, n in enumerate(cleaned) if n.get("widget_key") == "media_link"), None)
+                insert_at = (ml_idx + 1) if ml_idx is not None else min(6, len(cleaned))
+                cleaned = cleaned[:insert_at] + to_insert + cleaned[insert_at:]
+            if changed:
                 for idx, n in enumerate(cleaned):
                     n["order"] = idx + 1
                 pipe.nodes_json = cleaned

@@ -89,10 +89,10 @@ interface PartnerSourcesSummary {
 
 const STAGE_ACCENTS: Record<number, { color: string; bg: string; label: string }> = {
   1: { color: '#2563EB', bg: '#EFF6FF', label: '1. Intake' },
-  2: { color: '#0891B2', bg: '#ECFEFF', label: '2. Hygiene & Rules' },
-  3: { color: '#7C3AED', bg: '#F5F3FF', label: '3. Postal & Media' },
-  4: { color: '#9333EA', bg: '#FAF5FF', label: '4. NCOA & Match' },
-  5: { color: '#DC2626', bg: '#FEF2F2', label: '5. Suppression' },
+  2: { color: '#0891B2', bg: '#ECFEFF', label: '2. Rules & Hygiene (CASS/NCOA)' },
+  3: { color: '#7C3AED', bg: '#F5F3FF', label: '3. Linking & Media' },
+  4: { color: '#9333EA', bg: '#FAF5FF', label: '4. Match & Split' },
+  5: { color: '#DC2626', bg: '#FEF2F2', label: '5. Suppression & Dedupe' },
   6: { color: '#059669', bg: '#ECFDF5', label: '6. Selection & Cap' },
   7: { color: '#142B4A', bg: '#F1F5F9', label: '7. Output & Reporting' },
 }
@@ -141,8 +141,8 @@ export function PipelineDesignerPage() {
   const [sources, setSources] = useState<PartnerSourcesSummary>({ layouts: [], ruleSets: [], campaigns: [], suppressions: [] })
 
   // Interactive Zoom & Pan Canvas state
-  const [zoom, setZoom] = useState(0.92)
-  const [pan, setPan] = useState({ x: 16, y: 12 })
+  const [zoom, setZoom] = useState(0.90)
+  const [pan, setPan] = useState({ x: 16, y: 52 })
   const [dragging, setDragging] = useState(false)
   const dragStartRef = useRef<{ x: number; y: number } | null>(null)
   const [inspectPipeId, setInspectPipeId] = useState<number | null>(null)
