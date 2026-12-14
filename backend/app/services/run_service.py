@@ -63,6 +63,7 @@ from app.pipeline.reason_codes import explain_reason_code
 from app.services.ai_propensity_service import predict_record_conversion, summarize_run_ai_propensity
 from app.services.approval_service import create_approval_request
 from app.services.audit_service import log_audit_event
+from app.services.certificate_service import generate_run_certificate_pdf
 from app.services.notification_service import notify_dbm_and_partner
 from app.services.rules_service import DEFAULT_RULE_CONFIG, resolve_effective_rule_set
 from app.services.storage import StorageBackend, compute_sha256, get_storage_backend
@@ -773,12 +774,19 @@ def execute_pipeline_for_run(
         raw_bytes = store.get_bytes(settings.s3_bucket_raw, run.raw_storage_key)
 
         # Step 1: Intake & Map
+        fu_cfg = enabled_widgets.get("file_upload", {}) if _widget_on("file_upload") else {}
         try:
             df = step_intake_and_map(
                 raw_bytes,
                 run.file_format,
                 layout.column_map,
                 layout.mandatory_source_columns,
+                delimiter=str(fu_cfg.get("delimiter") or ","),
+                encoding=str(fu_cfg.get("encoding") or "utf-8"),
+                expected_column_count=int(fu_cfg.get("expected_column_count") or 0),
+                max_size_mb=int(fu_cfg.get("max_size_mb") or 0),
+                source_filename=getattr(run, "original_filename", None),
+                file_name_pattern=str(fu_cfg.get("file_name_pattern") or "") or None,
             )
         except IntakeError as exc:
             run.status = RunStatusEnum.REJECTED_AT_INTAKE
@@ -828,6 +836,9 @@ def execute_pipeline_for_run(
         in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
         if _widget_on("client_rules"):
             val_cfg = dict(cfg.get("validation", {}))
+            w_fs = enabled_widgets.get("file_standardisation", {})
+            if w_fs.get("date_format") and not val_cfg.get("date_format"):
+                val_cfg["date_format"] = str(w_fs["date_format"])
             w_val = enabled_widgets.get("client_rules", {})
             for int_key in ("min_age", "max_age"):
                 if int_key in w_val and w_val[int_key] is not None:
@@ -1332,10 +1343,48 @@ def execute_pipeline_for_run(
     if _widget_on("sd_file_build"):
         sd_cfg = enabled_widgets.get("sd_file_build", {})
         seed_cnt = int(sd_cfg.get("seed_count") or 0)
+        seed_prefix = str(sd_cfg.get("seed_prefix") or "SEED").strip().upper() or "SEED"
         if seed_cnt > 0:
-            seeds = db.query(SeedDecoyAddress).limit(seed_cnt).all()
+            seeds = (
+                db.query(SeedDecoyAddress)
+                .filter((SeedDecoyAddress.partner_id == run.partner_id) | (SeedDecoyAddress.partner_id.is_(None)))
+                .limit(seed_cnt)
+                .all()
+            )
             if seeds:
-                # Tag seed metadata in run summary / tracking
+                max_row_id = int(df["source_row_id"].max() or 0) if df.height > 0 else 0
+                seed_records: list[dict[str, Any]] = []
+                for idx, seed in enumerate(seeds, start=1):
+                    rec: dict[str, Any] = {col: None for col in df.columns}
+                    rec.update(
+                        {
+                            "source_row_id": max_row_id + idx,
+                            "external_customer_id": f"{seed_prefix}-{seed.id}",
+                            "first_name": seed.first_name,
+                            "last_name": seed.last_name,
+                            "address_line_1": seed.address_line_1,
+                            "std_address_line_1": seed.address_line_1.upper(),
+                            "city": seed.city,
+                            "state": seed.state,
+                            "zip": seed.zip5,
+                            "zip5": seed.zip5,
+                            "dpv_status": "confirmed",
+                            "ncoa_updated": False,
+                            "propensity_score": 100.0,
+                            "decile": 10,
+                            "key_code": f"{run.campaign_code}-{partner.code}-SEED",
+                            "offer_code": camp_offer,
+                            "_status": "ACTIVE",
+                            "final_status": "MAILABLE",
+                            "_changed": False,
+                        }
+                    )
+                    if "media_code" in df.columns:
+                        rec["media_code"] = df["media_code"][0] if df.height > 0 else run.campaign_code
+                    seed_records.append(rec)
+                if seed_records:
+                    seed_df = pl.DataFrame(seed_records, schema=df.schema)
+                    df = pl.concat([df, seed_df], how="diagonal_relaxed")
                 df = df.with_columns(pl.lit(len(seeds)).alias("qa_seed_count"))
 
     camp_spoken_prefix = (
@@ -1407,7 +1456,23 @@ def execute_pipeline_for_run(
     )
     db.commit()
     db.refresh(run)
-    _upsert_dbm_report_and_notify(db, run=run, partner=partner)
+    dbm_report = _upsert_dbm_report_and_notify(db, run=run, partner=partner)
+    if _widget_on("fulfilment_qc") and bool(enabled_widgets.get("fulfilment_qc", {}).get("generate_certificate_pdf", True)):
+        try:
+            cert_bytes = generate_run_certificate_pdf(
+                run=run,
+                partner=partner,
+                rule_set=rule_set,
+                dbm_report=dbm_report,
+            )
+            store.put_bytes(
+                settings.s3_bucket_outputs,
+                f"runs/run_{run.id}/compliance_certificate.pdf",
+                cert_bytes,
+                content_type="application/pdf",
+            )
+        except Exception:
+            pass
     return run
 
 
