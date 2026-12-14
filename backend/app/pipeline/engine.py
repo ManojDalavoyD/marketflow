@@ -252,6 +252,7 @@ def step_standardise_and_cass(
 ) -> tuple[pl.DataFrame, dict[str, int], int]:
     """Normalise names/addresses and simulate CASS/DPV + ZIP+4 lookup."""
     reject_missing_unit = bool(postal_cfg.get("reject_missing_unit", False))
+    require_dpv_confirmed = bool(postal_cfg.get("require_dpv_confirmed", True))
 
     df = df.with_columns(
         pl.col("first_name").map_elements(_normalise_text_py, return_dtype=pl.Utf8).fill_null("").alias("std_first_name"),
@@ -332,7 +333,7 @@ def step_standardise_and_cass(
     cass_reason_expr = (
         pl.when(pl.col("_status") != "ACTIVE")
         .then(pl.lit(None))
-        .when(pl.col("dpv_status") == "not_deliverable")
+        .when((pl.col("dpv_status") == "not_deliverable") & pl.lit(require_dpv_confirmed))
         .then(pl.lit("CASS_NOT_DELIVERABLE"))
         .when((pl.col("dpv_status") == "missing_unit") & pl.lit(reject_missing_unit))
         .then(pl.lit("CASS_MISSING_UNIT"))
@@ -364,6 +365,7 @@ def step_ncoa(
 ) -> tuple[pl.DataFrame, dict[str, int], int]:
     """Simulate NCOALink: replace moved addresses with current address and keep old address for audit."""
     move_window_months = int(postal_cfg.get("ncoa_move_window_months", 48))
+    apply_family_moves = bool(postal_cfg.get("apply_family_moves", False))
     cutoff_date = date.today() - timedelta(days=move_window_months * 30)
 
     df = df.with_columns(pl.col("std_address_line_1").alias("old_address_line_1"))
@@ -393,6 +395,34 @@ def step_ncoa(
         on=["std_first_name", "std_last_name", "std_address_line_1", "zip5"],
         how="left",
     )
+
+    if apply_family_moves:
+        fam_movers = movers_ref_df.filter(pl.col("move_date") >= cutoff_date).unique(
+            subset=["std_last_name", "old_std_address", "old_zip5"]
+        )
+        df = df.join(
+            fam_movers.select(
+                [
+                    "std_last_name",
+                    pl.col("old_std_address").alias("std_address_line_1"),
+                    pl.col("old_zip5").alias("zip5"),
+                    pl.col("new_address_line_1").alias("_fam_addr"),
+                    pl.col("new_city").alias("_fam_city"),
+                    pl.col("new_state").alias("_fam_state"),
+                    pl.col("new_zip5").alias("_fam_zip5"),
+                    pl.col("new_zip4").alias("_fam_zip4"),
+                ]
+            ),
+            on=["std_last_name", "std_address_line_1", "zip5"],
+            how="left",
+        )
+        df = df.with_columns(
+            pl.coalesce([pl.col("new_address_line_1"), pl.col("_fam_addr")]).alias("new_address_line_1"),
+            pl.coalesce([pl.col("new_city"), pl.col("_fam_city")]).alias("new_city"),
+            pl.coalesce([pl.col("new_state"), pl.col("_fam_state")]).alias("new_state"),
+            pl.coalesce([pl.col("new_zip5"), pl.col("_fam_zip5")]).alias("new_zip5"),
+            pl.coalesce([pl.col("new_zip4"), pl.col("_fam_zip4")]).alias("new_zip4"),
+        ).drop(["_fam_addr", "_fam_city", "_fam_state", "_fam_zip5", "_fam_zip4"])
 
     moved_mask = (pl.col("_status") == "ACTIVE") & pl.col("new_address_line_1").is_not_null()
     df = df.with_columns(
@@ -639,6 +669,8 @@ def step_score_and_select(
     w_age = float(weights.get("age_prime", 30))
     w_ncoa = float(weights.get("ncoa_stable", 20))
     w_base = float(weights.get("base", 10))
+    min_propensity = float(selection_cfg.get("min_propensity_score", 0) or 0)
+    selection_method = str(selection_cfg.get("selection_method", "HIGHEST_PROPENSITY")).upper()
     max_qty = selection_cfg.get("max_mail_quantity")
 
     df = df.with_columns(
@@ -663,19 +695,37 @@ def step_score_and_select(
         ((pl.col("propensity_score") / 10.0).ceil().clip(1, 10).cast(pl.Int32)).alias("decile"),
     )
 
-    over_cap_count = 0
+    sel_reasons: dict[str, int] = {}
+    if min_propensity > 0:
+        low_mask = (pl.col("_status") == "ACTIVE") & (pl.col("propensity_score") < min_propensity)
+        low_cnt = df.filter(low_mask).height
+        if low_cnt > 0:
+            sel_reasons["SEL_LOW_PROPENSITY"] = low_cnt
+            df = df.with_columns(
+                pl.when(low_mask).then(pl.lit("LOW_PROPENSITY")).otherwise(pl.col("_status")).alias("_status"),
+                pl.when(low_mask).then(pl.lit("SEL_LOW_PROPENSITY")).otherwise(pl.col("_reason_code")).alias("_reason_code"),
+            )
+
     if max_qty is not None:
-        mailable = df.filter(pl.col("_status") == "ACTIVE").sort(
-            ["propensity_score", "source_row_id"],
-            descending=[True, False],
-        )
-        keep_ids = set(mailable.head(int(max_qty))["source_row_id"].to_list())
+        active_df = df.filter(pl.col("_status") == "ACTIVE")
+        if selection_method == "HIGHEST_PROPENSITY":
+            ordered = active_df.sort(["propensity_score", "source_row_id"], descending=[True, False])
+            keep_ids = set(ordered.head(int(max_qty))["source_row_id"].to_list())
+        elif selection_method == "NTH_RECORD" and active_df.height > int(max_qty) and int(max_qty) > 0:
+            step = max(1, active_df.height // int(max_qty))
+            ids_all = active_df.sort("source_row_id")["source_row_id"].to_list()
+            keep_ids = set(ids_all[::step][: int(max_qty)])
+        else:
+            keep_ids = set(active_df.sort("source_row_id").head(int(max_qty))["source_row_id"].to_list())
+
         over_cap_mask = (pl.col("_status") == "ACTIVE") & (~pl.col("source_row_id").is_in(list(keep_ids)))
         over_cap_count = df.filter(over_cap_mask).height
-        df = df.with_columns(
-            pl.when(over_cap_mask).then(pl.lit("OVER_CAP")).otherwise(pl.col("_status")).alias("_status"),
-            pl.when(over_cap_mask).then(pl.lit("SEL_OVER_CAP")).otherwise(pl.col("_reason_code")).alias("_reason_code"),
-        )
+        if over_cap_count > 0:
+            sel_reasons["SEL_OVER_CAP"] = over_cap_count
+            df = df.with_columns(
+                pl.when(over_cap_mask).then(pl.lit("OVER_CAP")).otherwise(pl.col("_status")).alias("_status"),
+                pl.when(over_cap_mask).then(pl.lit("SEL_OVER_CAP")).otherwise(pl.col("_reason_code")).alias("_reason_code"),
+            )
 
     df = df.with_columns(
         pl.when(pl.col("_status") == "ACTIVE")
@@ -683,7 +733,7 @@ def step_score_and_select(
         .otherwise(pl.col("_status"))
         .alias("final_status")
     )
-    return df, ({"SEL_OVER_CAP": over_cap_count} if over_cap_count > 0 else {})
+    return df, sel_reasons
 
 
 def evaluate_step_tolerance(
