@@ -27,7 +27,7 @@ const NAV_ITEMS = [
   { to: '/intake', label: 'File Intake', icon: FileCheck2 },
   { to: '/upload', label: 'New Job', icon: UploadCloud },
   { to: '/pipeline-designer', label: 'Pipeline Designer', icon: GitBranch },
-  { to: '/bank-pipelines', label: 'Bank & S3 Pipelines', icon: CloudDownload },
+  { to: '/bank-pipelines', label: 'Bank Pipelines', icon: CloudDownload },
   { to: '/widgets', label: 'Widget Registry', icon: Blocks },
   { to: '/campaigns', label: 'Campaigns', icon: Megaphone },
   { to: '/dbm-reports', label: 'DBM Reports', icon: BarChart3 },
