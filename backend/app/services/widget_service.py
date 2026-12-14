@@ -547,16 +547,18 @@ def seed_widgets_and_pipelines(db: Session) -> None:
     for p in partners:
         has_pipe = db.query(PartnerPipeline).filter(PartnerPipeline.partner_id == p.id).first()
         if not has_pipe:
-            db.add(
-                PartnerPipeline(
-                    partner_id=p.id,
-                    name=f"{p.code} Standard 7-Stage Pipeline",
-                    version=1,
-                    status=WidgetStatusEnum.PUBLISHED,
-                    nodes_json=default_nodes,
-                    published_at=datetime.now(timezone.utc),
-                )
+            has_pipe = PartnerPipeline(
+                partner_id=p.id,
+                name=f"{p.code} Standard 7-Stage Pipeline",
+                version=1,
+                status=WidgetStatusEnum.PUBLISHED,
+                nodes_json=default_nodes,
+                published_at=datetime.now(timezone.utc),
             )
+            db.add(has_pipe)
+            db.flush()
+        if getattr(p, "default_pipeline_id", None) is None and has_pipe is not None:
+            p.default_pipeline_id = has_pipe.id
         has_csi = db.query(PartnerCsiFlag).filter(PartnerCsiFlag.partner_id == p.id).first()
         if not has_csi:
             defaults = [
