@@ -3,6 +3,7 @@ import logging
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
@@ -13,7 +14,7 @@ from app.models.campaign import Campaign, CampaignStatusEnum
 from app.models.partner import Partner, PartnerLayout
 from app.models.run import Run
 from app.models.user import RoleEnum, User
-from app.models.widgets import IntakeCheck, IntakeCheckStatusEnum
+from app.models.widgets import IntakeCheck, IntakeCheckStatusEnum, PartnerPipeline, WidgetStatusEnum
 from app.schemas.partner import (
     PartnerCreate,
     PartnerLayoutCreate,
@@ -234,15 +235,37 @@ def get_bank_pipeline_hub(
         )
         total_runs = db.query(func.count(Run.id)).filter(Run.partner_id == p.id).scalar() or 0
         enabled_nodes = [n for n in (pipe.nodes_json or []) if n.get("enabled", True)] if pipe else []
+        avail_pipes = (
+            db.query(PartnerPipeline)
+            .filter(
+                (PartnerPipeline.partner_id == p.id) | (PartnerPipeline.partner_id.is_(None)),
+                PartnerPipeline.status != WidgetStatusEnum.ARCHIVED,
+            )
+            .order_by(PartnerPipeline.partner_id.desc(), PartnerPipeline.version.desc(), PartnerPipeline.id.desc())
+            .all()
+        )
 
         banks.append(
             {
                 "partner_id": p.id,
                 "code": p.code,
                 "name": p.name,
+                "default_pipeline_id": getattr(p, "default_pipeline_id", None),
                 "s3_landing_bucket": settings.s3_bucket_landing,
                 "s3_landing_prefix": p.s3_landing_prefix,
                 "delivery_schedule_cron": p.delivery_schedule_cron,
+                "available_pipelines": [
+                    {
+                        "id": ap.id,
+                        "name": ap.name,
+                        "version": ap.version,
+                        "status": ap.status.value,
+                        "active_steps_count": len([n for n in (ap.nodes_json or []) if n.get("enabled", True)]),
+                        "is_global": ap.partner_id is None,
+                        "is_default": pipe is not None and ap.id == pipe.id,
+                    }
+                    for ap in avail_pipes
+                ],
                 "active_pipeline": (
                     {
                         "id": pipe.id,
@@ -309,6 +332,55 @@ def get_bank_pipeline_hub(
         "banks": banks,
         "expired_intake_count": int(expired_intake_count),
         "expired_campaign_count": int(expired_campaign_count),
+    }
+
+
+class SetDefaultPipelineRequest(BaseModel):
+    pipeline_id: int
+
+
+@router.post("/{partner_id}/active-pipeline")
+def set_partner_active_pipeline(
+    partner_id: int,
+    payload: SetDefaultPipelineRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS)),
+) -> dict[str, object]:
+    """Set any pipeline as this bank's active default for Direct Jobs (no override) and S3 Auto-Run."""
+    check_partner_access(current_user, partner_id)
+    partner = db.query(Partner).filter(Partner.id == partner_id, Partner.is_active.is_(True)).first()
+    if partner is None:
+        raise HTTPException(status_code=404, detail="Partner not found")
+    pipe = (
+        db.query(PartnerPipeline)
+        .filter(
+            PartnerPipeline.id == payload.pipeline_id,
+            (PartnerPipeline.partner_id == partner_id) | (PartnerPipeline.partner_id.is_(None)),
+            PartnerPipeline.status != WidgetStatusEnum.ARCHIVED,
+        )
+        .first()
+    )
+    if pipe is None:
+        raise HTTPException(status_code=404, detail="Pipeline not found for this partner")
+    if pipe.status == WidgetStatusEnum.DRAFT:
+        pipe.status = WidgetStatusEnum.PUBLISHED
+    partner.default_pipeline_id = pipe.id
+    log_audit_event(
+        db,
+        actor=current_user,
+        action="PARTNER_DEFAULT_PIPELINE_SET",
+        entity_type="partner",
+        entity_id=partner.id,
+        partner_id=partner.id,
+        new_value={"default_pipeline_id": pipe.id, "pipeline_name": pipe.name, "version": pipe.version},
+    )
+    db.commit()
+    return {
+        "partner_id": partner.id,
+        "default_pipeline_id": pipe.id,
+        "pipeline_name": pipe.name,
+        "version": pipe.version,
+        "status": pipe.status.value,
     }
 
 

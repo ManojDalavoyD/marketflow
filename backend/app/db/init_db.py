@@ -119,6 +119,11 @@ def init_db() -> None:
                 conn.execute(
                     text("ALTER TABLE intake_checks ADD COLUMN is_configured_ready BOOLEAN NOT NULL DEFAULT TRUE")
                 )
+    if "partners" in inspector.get_table_names():
+        partner_cols = {c["name"] for c in inspector.get_columns("partners")}
+        with engine.begin() as conn:
+            if "default_pipeline_id" not in partner_cols:
+                conn.execute(text("ALTER TABLE partners ADD COLUMN default_pipeline_id INTEGER"))
 
 
 def seed_initial_data() -> None:
