@@ -16,6 +16,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { apiRequest } from '../api/client'
+import { StateMultiSelect } from '../components/StateMultiSelect'
 import { Button, Card, Input, Select, StatusBadge, useToast } from '../components/ui'
 import { WorkflowStepper } from '../components/WorkflowStepper'
 import { isWriteRole } from '../config/rbac'
@@ -847,7 +848,24 @@ export function PipelineDesignerPage() {
                       )
                     }
                     if (field.field_type === 'list') {
-                      const listStr = Array.isArray(rawVal) ? rawVal.join(',') : String(rawVal || '')
+                      const arrVal = Array.isArray(rawVal)
+                        ? rawVal.map((s) => String(s).trim().toUpperCase()).filter(Boolean)
+                        : String(rawVal || '')
+                            .split(',')
+                            .map((s) => s.trim().toUpperCase())
+                            .filter(Boolean)
+                      if (field.key === 'states') {
+                        return (
+                          <StateMultiSelect
+                            key={field.key}
+                            label="Target US States"
+                            value={arrVal}
+                            disabled={!canEditDraft}
+                            onChange={(next) => updateNodeSetting(selectedNode.node_id, field.key, next)}
+                          />
+                        )
+                      }
+                      const listStr = arrVal.join(',')
                       return (
                         <Input
                           key={field.key}
@@ -934,6 +952,17 @@ export function PipelineDesignerPage() {
                       />
                       {flag.description}
                     </label>
+                  ) : Array.isArray(flag.flag_value) && flag.flag_key.includes('STATE') ? (
+                    <StateMultiSelect
+                      label={flag.description || flag.flag_key}
+                      value={flag.flag_value.map((s) => String(s))}
+                      disabled={!canPublish}
+                      onChange={(nextVal) =>
+                        setCsiFlags((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, flag_value: nextVal } : item)),
+                        )
+                      }
+                    />
                   ) : (
                     <Input
                       label={flag.description || flag.flag_key}
