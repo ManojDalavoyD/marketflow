@@ -16,6 +16,7 @@ import { RulesSandboxPage } from './pages/RulesSandboxPage'
 import { RunDetailPage } from './pages/RunDetailPage'
 import { SuppressionPage } from './pages/SuppressionPage'
 import { UploadPage } from './pages/UploadPage'
+import { VersionsArchivePage } from './pages/VersionsArchivePage'
 import { WidgetsPage } from './pages/WidgetsPage'
 
 function RequireRole({ allowed, children }: { allowed: RoleName[]; children: JSX.Element }) {
@@ -91,6 +92,14 @@ function ProtectedRoutes() {
           element={
             <RequireRole allowed={ROUTE_ROLES['/rules']}>
               <RulesSandboxPage />
+            </RequireRole>
+          }
+        />
+        <Route
+          path="/versions"
+          element={
+            <RequireRole allowed={ROUTE_ROLES['/versions']}>
+              <VersionsArchivePage />
             </RequireRole>
           }
         />

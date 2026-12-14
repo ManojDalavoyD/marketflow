@@ -684,6 +684,20 @@ def execute_pipeline_for_run(
                 if node.get("stage_number") is not None:
                     node_stage_map[wkey] = max(1, min(7, int(node["stage_number"])))
 
+    # If the run didn't explicitly pick a RuleSet, honor preset_rule_set_id from client_rules node if set
+    if run.rule_set_id is None and enabled_widgets.get("client_rules", {}).get("preset_rule_set_id"):
+        preset_rs_id = int(enabled_widgets["client_rules"]["preset_rule_set_id"])
+        preset_rs = (
+            db.query(RuleSet)
+            .options(joinedload(RuleSet.tolerances))
+            .filter(RuleSet.id == preset_rs_id)
+            .first()
+        )
+        if preset_rs is not None:
+            rule_set = preset_rs
+            cfg = rule_set.config if rule_set else DEFAULT_RULE_CONFIG
+            tolerances = rule_set.tolerances if rule_set else []
+
     custom_by_stage: dict[int, list[WidgetDefinition]] = {}
     if active_pipe is not None and enabled_widgets:
         custom_defs = (
@@ -964,7 +978,10 @@ def execute_pipeline_for_run(
         if _widget_on("deduplication"):
             dedupe_cfg = cfg.get("deduplication", {})
             w_dedupe = enabled_widgets.get("deduplication", {})
-            dedupe_level = dedupe_cfg.get("level", "household" if w_dedupe.get("household_mode", True) else "individual")
+            dedupe_level = dedupe_cfg.get(
+                "level",
+                w_dedupe.get("dedupe_level") or ("household" if w_dedupe.get("household_mode", True) else "individual"),
+            )
             match_key_preset = dedupe_cfg.get("match_key_preset", w_dedupe.get("match_key_preset", "strict"))
             survivorship = dedupe_cfg.get("survivorship", w_dedupe.get("survivorship", "most_recent_then_most_complete"))
             if (
@@ -1106,13 +1123,18 @@ def execute_pipeline_for_run(
                     ).iter_rows():
                         extra_member_keys.add(f"{row[0]}|{row[1]}|{row[2]}|{row[3]}")
 
+        preset_supp_id = w_client_supp.get("preset_suppression_list_id")
+        eff_supp_ids = list(run.job_suppression_list_ids or [])
+        if preset_supp_id and int(preset_supp_id) not in eff_supp_ids:
+            eff_supp_ids.append(int(preset_supp_id))
+
         supp_map = _load_active_suppression_map(
             db,
             product_code=run.product_code,
             suppress_existing_customers=eff_existing,
             suppress_prior_responders=eff_prior,
             job_suppression_list_id=run.job_suppression_list_id,
-            job_suppression_list_ids=run.job_suppression_list_ids,
+            job_suppression_list_ids=eff_supp_ids,
         )
         for mk in extra_member_keys:
             supp_map.setdefault(mk, "SUPP_EXISTING_CUSTOMER")
