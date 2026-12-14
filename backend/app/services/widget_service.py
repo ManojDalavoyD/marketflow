@@ -526,6 +526,9 @@ def run_intake_precheck(
     file_name: str,
     raw_bytes: bytes,
     campaign_code: str | None = None,
+    configured_name: str | None = None,
+    valid_hours: int | None = None,
+    mark_ready: bool = True,
     expected_pattern: str | None = None,
     delimiter: str | None = None,
     encoding: str | None = None,
@@ -669,10 +672,23 @@ def run_intake_precheck(
         staged_key = f"intake_staged/partner_{partner_id}/{sha256[:12]}_{safe_name}"
         store.put_bytes(settings.s3_bucket_landing, staged_key, raw_bytes)
 
+    from datetime import datetime, timedelta, timezone
+
+    clean_cfg_name = configured_name.strip() if configured_name and configured_name.strip() else None
+    expires_dt = (
+        datetime.now(timezone.utc) + timedelta(hours=int(valid_hours))
+        if valid_hours and int(valid_hours) > 0
+        else None
+    )
+    ready_flag = bool(passed_all and mark_ready)
+
     rec = IntakeCheck(
         partner_id=partner_id,
         campaign_code=campaign_code.upper().strip() if campaign_code and campaign_code.strip() else None,
         file_name=file_name,
+        configured_name=clean_cfg_name,
+        expires_at=expires_dt,
+        is_configured_ready=ready_flag,
         file_size_bytes=size_bytes,
         encoding=used_encoding,
         delimiter=used_delimiter,

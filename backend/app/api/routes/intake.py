@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, File, Form, Query, UploadFile, status
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -6,7 +8,7 @@ from app.api.deps import check_partner_access, get_accessible_partner_ids, requi
 from app.db.session import get_db
 from app.models.user import RoleEnum, User
 from app.models.widgets import IntakeCheck, IntakeCheckStatusEnum
-from app.schemas.widgets import IntakeCheckResponse
+from app.schemas.widgets import IntakeCheckResponse, IntakeConfigureRequest
 from app.services.audit_service import log_audit_event
 from app.services.widget_service import run_intake_precheck
 
@@ -97,6 +99,9 @@ def ai_suggest_column_mapping(
 async def check_file_for_intake(
     partner_id: int = Form(...),
     campaign_code: str | None = Form(default=None),
+    configured_name: str | None = Form(default=None),
+    valid_hours: int | None = Form(default=None),
+    mark_ready: bool = Form(default=True),
     expected_pattern: str | None = Form(default=None),
     delimiter: str | None = Form(default=None),
     encoding: str | None = Form(default=None),
@@ -115,6 +120,9 @@ async def check_file_for_intake(
         file_name=file.filename or "upload.csv",
         raw_bytes=raw,
         campaign_code=campaign_code,
+        configured_name=configured_name,
+        valid_hours=valid_hours,
+        mark_ready=mark_ready,
         expected_pattern=expected_pattern,
         delimiter=delimiter,
         encoding=encoding,
@@ -144,9 +152,12 @@ def list_ready_intake_files(
     """List files that passed intake validation and are staged for job creation (partner-scoped)."""
     if partner_id is not None:
         check_partner_access(current_user, partner_id)
+    now = datetime.now(timezone.utc)
     q = db.query(IntakeCheck).filter(
         IntakeCheck.status == IntakeCheckStatusEnum.READY_FOR_INTAKE,
         IntakeCheck.staged_storage_key.is_not(None),
+        IntakeCheck.is_configured_ready.is_(True),
+        (IntakeCheck.expires_at.is_(None)) | (IntakeCheck.expires_at > now),
     )
     allowed = get_accessible_partner_ids(current_user)
     if allowed is not None:
@@ -178,3 +189,42 @@ def list_intake_checks(
     if partner_id is not None:
         q = q.filter(IntakeCheck.partner_id == partner_id)
     return q.order_by(IntakeCheck.id.desc()).limit(limit).all()
+
+
+@router.patch("/checks/{check_id}/configure", response_model=IntakeCheckResponse)
+def configure_intake_check(
+    check_id: int,
+    payload: IntakeConfigureRequest,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST)),
+) -> IntakeCheck:
+    """Configure a staged intake file's display name, time limit, and Ready vs Incomplete status."""
+    rec = db.query(IntakeCheck).filter(IntakeCheck.id == check_id).first()
+    if not rec:
+        raise HTTPException(status_code=404, detail="Intake record not found")
+    check_partner_access(current_user, rec.partner_id)
+    if rec.status == IntakeCheckStatusEnum.REJECTED:
+        raise HTTPException(status_code=400, detail="Rejected files cannot be marked ready; upload a valid file.")
+    rec.configured_name = payload.configured_name.strip()
+    if payload.campaign_code is not None:
+        rec.campaign_code = payload.campaign_code.upper().strip() or None
+    if payload.valid_hours is not None:
+        rec.expires_at = datetime.now(timezone.utc) + timedelta(hours=int(payload.valid_hours))
+    else:
+        rec.expires_at = None
+    rec.is_configured_ready = bool(payload.is_configured_ready)
+    log_audit_event(
+        db,
+        actor=current_user,
+        action="INTAKE_CONFIGURED",
+        entity_type="intake_check",
+        entity_id=rec.id,
+        new_value={
+            "configured_name": rec.configured_name,
+            "is_configured_ready": rec.is_configured_ready,
+            "expires_at": rec.expires_at.isoformat() if rec.expires_at else None,
+        },
+    )
+    db.commit()
+    db.refresh(rec)
+    return rec
