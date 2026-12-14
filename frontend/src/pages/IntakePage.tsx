@@ -279,18 +279,31 @@ export function IntakePage() {
         purpose="Upload a bank's raw CSV or Excel file here first. MarketFlow validates format, encoding, columns, and SHA-256 duplicate checksum. Once 'File Ready for Intake' appears, click 'Create Job' to move to Step 4."
       />
 
-      <Card title="What Happens at File Intake (5 Automated Gate Checks)">
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 12, fontSize: 12 }}>
-          <div><strong>1. Format Check</strong><div style={{ color: 'var(--color-text-secondary)' }}>Verifies .csv or .xlsx container</div></div>
-          <div><strong>2. Size &amp; Rows</strong><div style={{ color: 'var(--color-text-secondary)' }}>Ensures non-empty &le; 250 MB</div></div>
-          <div><strong>3. Encoding &amp; Delimiter</strong><div style={{ color: 'var(--color-text-secondary)' }}>Auto-detects UTF-8/Latin-1 &amp; separator</div></div>
-          <div><strong>4. Column Extraction</strong><div style={{ color: 'var(--color-text-secondary)' }}>Reads headers for Auto-Map</div></div>
-          <div><strong>5. SHA-256 &amp; Staging</strong><div style={{ color: 'var(--color-text-secondary)' }}>Blocks duplicates &amp; stages for New Job</div></div>
+      <Card title="How to Use File Intake (3-Step Guided Flow)">
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 14, fontSize: 12 }}>
+          <div style={{ padding: '10px 12px', borderRadius: 8, backgroundColor: '#F8FAFC', border: '1px solid var(--color-border)' }}>
+            <strong style={{ color: 'var(--color-navy)' }}>Step 1: Validate &amp; Stage File</strong>
+            <div style={{ color: 'var(--color-text-secondary)', marginTop: 4 }}>
+              Select Partner Bank &amp; Campaign, drop your CSV/XLSX, set expiry limit, and click <strong>Validate &amp; Stage for Intake</strong> (runs 5 gate checks).
+            </div>
+          </div>
+          <div style={{ padding: '10px 12px', borderRadius: 8, backgroundColor: '#F8FAFC', border: '1px solid var(--color-border)' }}>
+            <strong style={{ color: 'var(--color-navy)' }}>Step 2: AI Auto-Map &amp; Save Layout</strong>
+            <div style={{ color: 'var(--color-text-secondary)', marginTop: 4 }}>
+              If columns are new or status says <em>Mapping Needed</em>, click <strong>AI Auto-Map Suggested</strong> (or <strong>Manual Config</strong>), verify fields, then click <strong>Save New Layout Version</strong>.
+            </div>
+          </div>
+          <div style={{ padding: '10px 12px', borderRadius: 8, backgroundColor: '#F8FAFC', border: '1px solid var(--color-border)' }}>
+            <strong style={{ color: 'var(--color-navy)' }}>Step 3: Launch Job</strong>
+            <div style={{ color: 'var(--color-text-secondary)', marginTop: 4 }}>
+              Once <strong>READY</strong>, click <strong>Create Job →</strong> on the file to run it through the bank&apos;s active pipeline (or let S3 Auto-Intake run it).
+            </div>
+          </div>
         </div>
       </Card>
 
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: 24 }}>
-        <Card title="Validate & Stage Partner File">
+        <Card title="Step 1 · Validate & Stage Partner File">
           <form onSubmit={handlePreCheck} style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
             <Select
               label="Partner Bank"
@@ -468,7 +481,7 @@ export function IntakePage() {
       </div>
 
       <Card
-        title="Partner Layout & AI Auto-Map (Configured at Intake)"
+        title="Step 2 · Partner Layout & AI Auto-Map (Auto-Revalidates Staged Files)"
         action={
           <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
             Active layout: <strong>{layouts.find((l) => l.is_active)?.name || 'None configured yet'}</strong>
@@ -487,18 +500,18 @@ export function IntakePage() {
                     onClick={() => {
                       setVisualMap(suggestedMap)
                       setColMapJson(JSON.stringify(suggestedMap, null, 2))
-                      notify('success', 'Applied AI auto-map suggestions to layout JSON')
+                      notify('success', 'Applied AI auto-map suggestions — now click Save New Layout Version')
                     }}
                   >
-                    <Sparkles size={14} /> Auto-Map Suggested ({Object.keys(suggestedMap).length}/{detectedHeaders.length})
+                    <Sparkles size={14} /> 1. AI Auto-Map ({Object.keys(suggestedMap).length}/{detectedHeaders.length})
                   </Button>
                   <Button type="button" variant="secondary" onClick={() => setVisualMap({})}>
-                    Manual Config
+                    2. Manual Config
                   </Button>
                 </>
               )}
               <Button type="button" onClick={handleSaveLayout}>
-                Save New Layout Version
+                {detectedHeaders.length > 0 ? '3. Save New Layout Version' : 'Save New Layout Version'}
               </Button>
             </div>
           </div>

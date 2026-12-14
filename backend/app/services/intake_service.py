@@ -8,12 +8,14 @@ import structlog
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.models.campaign import Campaign, CampaignStatusEnum
 from app.models.ingestion import IngestedFile
 from app.models.partner import Partner
 from app.models.run import Run
 from app.services.audit_service import log_audit_event
 from app.services.run_service import create_run_from_bytes, execute_pipeline_for_run
 from app.services.storage import StorageBackend, compute_sha256, get_storage_backend
+from app.services.widget_service import get_effective_pipeline_for_partner
 
 logger = structlog.get_logger(__name__)
 
@@ -61,11 +63,30 @@ def ingest_s3_object(
         db.commit()
         return None
 
+    active_pipe = get_effective_pipeline_for_partner(db, partner.id)
+    resolved_campaign_code = campaign_code
+    resolved_product_code = product_code
+    resolved_campaign_id: int | None = None
+    if campaign_code == "AUTO_WEEKLY":
+        active_campaign = (
+            db.query(Campaign)
+            .filter(
+                Campaign.partner_id == partner.id,
+                Campaign.status == CampaignStatusEnum.ACTIVE,
+            )
+            .order_by(Campaign.id.desc())
+            .first()
+        )
+        if active_campaign is not None:
+            resolved_campaign_code = active_campaign.campaign_code
+            resolved_product_code = active_campaign.product_code
+            resolved_campaign_id = active_campaign.id
+
     run = create_run_from_bytes(
         db,
         partner_id=partner.id,
-        campaign_code=campaign_code,
-        product_code=product_code,
+        campaign_code=resolved_campaign_code,
+        product_code=resolved_product_code,
         file_name=file_name,
         file_format=ext,
         received_date=date.today(),
@@ -73,6 +94,10 @@ def ingest_s3_object(
         actor=None,
         storage=store,
     )
+    if resolved_campaign_id is not None and run.campaign_id is None:
+        run.campaign_id = resolved_campaign_id
+    if active_pipe is not None and run.pipeline_id is None:
+        run.pipeline_id = active_pipe.id
     ingested = IngestedFile(
         partner_id=partner.id,
         file_name=file_name,
