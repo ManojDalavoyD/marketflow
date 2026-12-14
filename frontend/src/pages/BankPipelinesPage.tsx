@@ -80,7 +80,7 @@ export function BankPipelinesPage() {
   async function loadHub() {
     setLoading(true)
     try {
-      const res = await apiRequest<BankHubResponse>('/partners/pipeline-hub')
+      const res = await apiRequest<BankHubResponse>('/api/v1/partners/pipeline-hub')
       const bankList = Array.isArray(res?.banks) ? res.banks : []
       setData({
         banks: bankList,
@@ -109,7 +109,7 @@ export function BankPipelinesPage() {
     setSavingDefaultId(bank.partner_id)
     try {
       const res = await apiRequest<{ pipeline_name: string; version: number }>(
-        `/partners/${bank.partner_id}/active-pipeline`,
+        `/api/v1/partners/${bank.partner_id}/active-pipeline`,
         {
           method: 'POST',
           body: JSON.stringify({ pipeline_id: chosenId }),
@@ -128,7 +128,7 @@ export function BankPipelinesPage() {
     setPollingId(bank.partner_id)
     try {
       const res = await apiRequest<{ partner_code: string; runs_triggered: number; run_ids: number[] }>(
-        `/partners/${bank.partner_id}/s3-auto-run`,
+        `/api/v1/partners/${bank.partner_id}/s3-auto-run`,
         { method: 'POST' },
       )
       if (res.runs_triggered > 0) {
@@ -148,7 +148,7 @@ export function BankPipelinesPage() {
     setCleaning(true)
     try {
       const res = await apiRequest<{ deleted_intake_checks: number; deleted_campaigns: number }>(
-        '/operations/cleanup-expired?campaign_grace_days=7',
+        '/api/v1/operations/cleanup-expired?campaign_grace_days=7',
         { method: 'POST' },
       )
       notify(
