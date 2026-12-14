@@ -10,6 +10,7 @@ class CampaignCreate(BaseModel):
     name: str = Field(min_length=2, max_length=128)
     partner_id: int | None = None
     product_code: str = Field(min_length=2, max_length=64)
+    offer_code: str | None = Field(default=None, max_length=64)
     start_date: date | None = None
     end_date: date | None = None
     target_mail_volume: int | None = Field(default=None, ge=1)
@@ -31,6 +32,7 @@ class CampaignResponse(BaseModel):
     name: str
     partner_id: int | None
     product_code: str
+    offer_code: str | None = None
     start_date: date | None
     end_date: date | None
     target_mail_volume: int | None
