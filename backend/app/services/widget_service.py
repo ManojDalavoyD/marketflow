@@ -226,7 +226,7 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     # Stage 5: Suppression
     {
         "key": "global_drops",
-        "name": "9. Global Drops",
+        "name": "10. Global Drops",
         "stage_number": 5,
         "stage_name": "Suppression",
         "description": "Applies global compliance drops across all clients: Deceased (SSA DMF) and Do-Not-Mail (DMA) backed by Acxiom Global Compliance RDS.",
@@ -243,7 +243,7 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     },
     {
         "key": "state_filter",
-        "name": "10. State Filter",
+        "name": "11. State Filter",
         "stage_number": 5,
         "stage_name": "Suppression",
         "description": "Keeps or removes records by US state based on client licensing CSI flags (STATE_FILTER_ENABLED, STATE_FILTER_STATES) and regulatory exclusions.",
@@ -260,7 +260,7 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     },
     {
         "key": "deduplication",
-        "name": "11. Deduplication",
+        "name": "12. Deduplication",
         "stage_number": 5,
         "stage_name": "Suppression",
         "description": "Removes exact duplicates and merges household residents ('1 mail per roof') using configurable match keys and survivorship rules.",
@@ -284,7 +284,7 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     },
     {
         "key": "client_suppression",
-        "name": "12. Client Suppression (JIT & CRM)",
+        "name": "13. Client Suppression (JIT & CRM)",
         "stage_number": 5,
         "stage_name": "Suppression",
         "description": "Applies client-specific opt-outs, product-scoped Existing Customer / Prior Responder lists, and Just-In-Time (JIT) per-run suppressions.",
@@ -309,7 +309,7 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     # Stage 6: Selection and build
     {
         "key": "sd_file_build",
-        "name": "13. Seed / Decoy QA",
+        "name": "14. Seed / Decoy QA",
         "stage_number": 6,
         "stage_name": "Selection and build",
         "description": "Inserts controlled seed/decoy test addresses into the mailing to verify physical delivery and fulfilment quality.",
@@ -326,7 +326,7 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     },
     {
         "key": "selection",
-        "name": "14. Selection & AI Propensity",
+        "name": "15. Selection & AI Propensity",
         "stage_number": 6,
         "stage_name": "Selection and build",
         "description": "Applies AI conversion propensity ranking, minimum score cutoff, nth-record sampling, and target mail quantity caps.",
@@ -354,7 +354,7 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     },
     {
         "key": "spoken_key",
-        "name": "15. Tracking Key",
+        "name": "16. Tracking Key",
         "stage_number": 6,
         "stage_name": "Selection and build",
         "description": "Generates a unique tracking ID / barcode key (e.g. MF-000123) per selected record for print personalization and response attribution.",
@@ -372,7 +372,7 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     # Stage 7: Output
     {
         "key": "fulfilment_qc",
-        "name": "16. Fulfilment QC",
+        "name": "17. Fulfilment QC",
         "stage_number": 7,
         "stage_name": "Output",
         "description": "Performs final record-count reconciliation, ZIP+4 completeness check, and compliance certificate generation.",
@@ -388,7 +388,7 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
     },
     {
         "key": "letter_shop_output",
-        "name": "17. Mail-Ready Output",
+        "name": "18. Mail-Ready Output",
         "stage_number": 7,
         "stage_name": "Output",
         "description": "Formats and exports the final mail-ready CSV, rejects-with-reasons audit CSV, and mid-layer hygiene diff report.",

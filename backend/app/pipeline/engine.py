@@ -96,15 +96,38 @@ def step_intake_and_map(
     file_format: str,
     column_map: dict[str, str],
     mandatory_source_columns: list[str],
+    *,
+    delimiter: str = ",",
+    encoding: str = "utf-8",
+    expected_column_count: int = 0,
+    max_size_mb: int = 0,
+    source_filename: str | None = None,
+    file_name_pattern: str | None = None,
 ) -> pl.DataFrame:
-    """Read CSV/Excel bytes as strings, validate schema, and map to canonical columns."""
+    """Read CSV/Excel bytes as strings, validate intake constraints, and map to canonical columns."""
     if not raw_bytes:
         raise IntakeError("INTAKE_EMPTY_FILE", "Uploaded file is 0 bytes")
+    if max_size_mb and max_size_mb > 0 and len(raw_bytes) > int(max_size_mb) * 1024 * 1024:
+        raise IntakeError(
+            "INTAKE_FILE_TOO_LARGE",
+            f"File size {len(raw_bytes) / (1024 * 1024):.2f} MB exceeds limit of {max_size_mb} MB",
+        )
+    if file_name_pattern and source_filename:
+        if not re.match(file_name_pattern, source_filename, flags=re.IGNORECASE):
+            raise IntakeError(
+                "INTAKE_FILENAME_INVALID",
+                f"Filename '{source_filename}' does not match pattern '{file_name_pattern}'",
+            )
+
+    pl_encoding = "utf8-lossy" if str(encoding).lower() in ("utf-8", "utf8", "utf8-lossy") else str(encoding)
+    sep = delimiter if delimiter and len(delimiter) == 1 else ","
 
     try:
         if file_format == "csv":
             df = pl.read_csv(
                 io.BytesIO(raw_bytes),
+                separator=sep,
+                encoding=pl_encoding if pl_encoding == "utf8-lossy" else "utf8-lossy",
                 infer_schema_length=0,
                 null_values=["", "NULL", "null"],
             )
@@ -120,6 +143,11 @@ def step_intake_and_map(
 
     if df.height == 0:
         raise IntakeError("INTAKE_EMPTY_FILE", "File contains header but 0 data rows")
+    if expected_column_count and int(expected_column_count) > 0 and len(df.columns) != int(expected_column_count):
+        raise IntakeError(
+            "INTAKE_COLUMN_COUNT_MISMATCH",
+            f"Expected {expected_column_count} columns, found {len(df.columns)}",
+        )
 
     missing_cols = [c for c in mandatory_source_columns if c not in df.columns]
     if missing_cols:
@@ -171,11 +199,18 @@ def step_validate(df: pl.DataFrame, validation_cfg: dict[str, Any]) -> tuple[pl.
     validate_us_state = bool(validation_cfg.get("validate_us_state", True))
     reject_future_dob = bool(validation_cfg.get("reject_future_dob", True))
     junk_tokens = [str(t).upper().strip() for t in validation_cfg.get("junk_tokens", ["TEST", "N/A", "UNKNOWN"]) if str(t).strip()]
+    date_format = str(validation_cfg.get("date_format") or "%Y-%m-%d")
     today = date.today()
 
-    # Derive age from dob if age is missing
+    # Derive age from dob if age is missing (try configured date_format first, then ISO/US fallbacks)
     df = df.with_columns(
-        pl.col("dob").str.to_date("%Y-%m-%d", strict=False).alias("_dob_parsed"),
+        pl.coalesce(
+            [
+                pl.col("dob").str.to_date(date_format, strict=False),
+                pl.col("dob").str.to_date("%Y-%m-%d", strict=False),
+                pl.col("dob").str.to_date("%m/%d/%Y", strict=False),
+            ]
+        ).alias("_dob_parsed"),
         pl.col("age").cast(pl.Int32, strict=False).alias("_age_num"),
     )
     df = df.with_columns(
@@ -705,6 +740,22 @@ def step_score_and_select(
                 pl.when(low_mask).then(pl.lit("LOW_PROPENSITY")).otherwise(pl.col("_status")).alias("_status"),
                 pl.when(low_mask).then(pl.lit("SEL_LOW_PROPENSITY")).otherwise(pl.col("_reason_code")).alias("_reason_code"),
             )
+
+    holdout_pct = float(selection_cfg.get("holdout_pct", 0) or 0)
+    if holdout_pct > 0:
+        active_ids = df.filter(pl.col("_status") == "ACTIVE").sort("source_row_id")["source_row_id"].to_list()
+        holdout_cnt = int(round(len(active_ids) * (holdout_pct / 100.0)))
+        if holdout_cnt > 0 and active_ids:
+            stride = max(1, len(active_ids) // holdout_cnt)
+            holdout_ids = set(active_ids[::stride][:holdout_cnt])
+            ho_mask = (pl.col("_status") == "ACTIVE") & pl.col("source_row_id").is_in(list(holdout_ids))
+            actual_ho = df.filter(ho_mask).height
+            if actual_ho > 0:
+                sel_reasons["SEL_CONTROL_HOLDOUT"] = actual_ho
+                df = df.with_columns(
+                    pl.when(ho_mask).then(pl.lit("CONTROL_HOLDOUT")).otherwise(pl.col("_status")).alias("_status"),
+                    pl.when(ho_mask).then(pl.lit("SEL_CONTROL_HOLDOUT")).otherwise(pl.col("_reason_code")).alias("_reason_code"),
+                )
 
     if max_qty is not None:
         active_df = df.filter(pl.col("_status") == "ACTIVE")

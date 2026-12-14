@@ -19,6 +19,10 @@ REASON_EXPLANATIONS: dict[str, str] = {
     "SUPP_PRIOR_RESPONDER": "Suppressed because customer recently responded to a prior campaign for this product.",
     "SEL_OVER_CAP": "Valid record held back because the campaign/job max mail quantity cap was reached by higher-scoring records.",
     "SEL_LOW_PROPENSITY": "Held back because the record's propensity score is below the configured minimum propensity threshold.",
+    "SEL_CONTROL_HOLDOUT": "Held back in the campaign control holdout group for A/B response lift measurement.",
+    "INTAKE_FILE_TOO_LARGE": "Uploaded file exceeds the configured maximum file size limit.",
+    "INTAKE_FILENAME_INVALID": "Uploaded filename does not match the partner's configured intake regex pattern.",
+    "INTAKE_COLUMN_COUNT_MISMATCH": "Uploaded file column count does not match the configured expected column count.",
 }
 
 
