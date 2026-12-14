@@ -94,6 +94,11 @@ def init_db() -> None:
         with engine.begin() as conn:
             if "valid_until" not in excl_cols:
                 conn.execute(text("ALTER TABLE state_product_exclusions ADD COLUMN valid_until DATE"))
+    if "campaigns" in inspector.get_table_names():
+        camp_cols = {c["name"] for c in inspector.get_columns("campaigns")}
+        with engine.begin() as conn:
+            if "offer_code" not in camp_cols:
+                conn.execute(text("ALTER TABLE campaigns ADD COLUMN offer_code VARCHAR(64)"))
     if "intake_checks" in inspector.get_table_names():
         intake_cols = {c["name"] for c in inspector.get_columns("intake_checks")}
         with engine.begin() as conn:

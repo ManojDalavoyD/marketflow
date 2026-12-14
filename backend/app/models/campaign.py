@@ -25,6 +25,7 @@ class Campaign(Base):
         Integer, ForeignKey("partners.id"), nullable=True, index=True
     )
     product_code: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    offer_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     end_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     target_mail_volume: Mapped[int | None] = mapped_column(Integer, nullable=True)
