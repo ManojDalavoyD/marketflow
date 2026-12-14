@@ -117,6 +117,9 @@ export function DashboardPage() {
               <Link to="/upload" style={{ textDecoration: 'none' }}>
                 <Button>2. New Job</Button>
               </Link>
+              <Link to="/pipeline-designer" style={{ textDecoration: 'none' }}>
+                <Button variant="secondary">3. Pipeline Designer</Button>
+              </Link>
             </>
           )}
         </div>

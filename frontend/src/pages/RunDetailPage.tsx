@@ -77,6 +77,9 @@ interface AiPrediction {
   likely_to_convert: boolean
   conversion_tier: string
   ai_rationale: string
+  ml_probability?: number | null
+  ml_likely?: boolean | null
+  ml_reason?: string | null
 }
 
 function describeReason(code: string): string {
@@ -423,6 +426,7 @@ export function RunDetailPage() {
                     <>
                       <th>Likely to Convert</th>
                       <th>Prob %</th>
+                      <th>US-State ML (Beta)</th>
                       <th>AI Rationale</th>
                     </>
                   ) : (
@@ -533,6 +537,19 @@ export function RunDetailPage() {
                             ) : '—'}
                           </td>
                           <td>{ai ? `${(ai.conversion_probability * 100).toFixed(1)}%` : '—'}</td>
+                          <td title={ai?.ml_reason || undefined}>
+                            {ai && ai.ml_probability != null ? (
+                              <span
+                                style={{
+                                  fontWeight: 600,
+                                  fontSize: 12,
+                                  color: ai.ml_likely ? 'var(--color-success)' : 'var(--color-text-secondary)',
+                                }}
+                              >
+                                {(ai.ml_probability * 100).toFixed(1)}% ({ai.ml_likely ? 'Likely' : 'Unlikely'})
+                              </span>
+                            ) : '—'}
+                          </td>
                           <td style={{ fontSize: 12, maxWidth: 260 }}>{ai?.ai_rationale || '—'}</td>
                         </>
                       ) : (

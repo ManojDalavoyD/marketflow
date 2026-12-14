@@ -1,18 +1,22 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
   CheckCircle2,
-  Play,
+  ChevronDown,
+  ChevronRight,
+  Maximize2,
+  Minus,
   Plus,
   Save,
   Settings2,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react'
 import { apiRequest } from '../api/client'
-import { Button, Card, Input, Select, StatCard, StatusBadge, useToast } from '../components/ui'
+import { Button, Card, Input, Select, StatusBadge, useToast } from '../components/ui'
 import { WorkflowStepper } from '../components/WorkflowStepper'
 import { isWriteRole } from '../config/rbac'
 import { useAuth } from '../context/AuthContext'
@@ -40,6 +44,7 @@ interface WidgetDef {
   inputs_summary: string
   outputs_summary: string
   data_owner: string
+  execution_mode?: string
   settings_schema_json: WidgetSettingField[]
   default_settings_json: Record<string, unknown>
   status: string
@@ -73,14 +78,38 @@ interface CsiFlag {
   version: number
 }
 
-const STAGE_ACCENTS: Record<number, { color: string; bg: string }> = {
-  1: { color: '#2563EB', bg: '#EFF6FF' },
-  2: { color: '#0891B2', bg: '#ECFEFF' },
-  3: { color: '#7C3AED', bg: '#F5F3FF' },
-  4: { color: '#9333EA', bg: '#FAF5FF' },
-  5: { color: '#DC2626', bg: '#FEF2F2' },
-  6: { color: '#059669', bg: '#ECFDF5' },
-  7: { color: '#142B4A', bg: '#F1F5F9' },
+interface PartnerSourcesSummary {
+  layouts: Array<{ id: number; name: string; version: number; is_active: boolean }>
+  ruleSets: Array<{ id: number; name: string; version: number; status: string }>
+  campaigns: Array<{ id: number; campaign_code: string; product_code: string; target_mail_volume: number | null }>
+  suppressions: Array<{ id: number; name: string; list_type: string; record_count: number }>
+}
+
+const STAGE_ACCENTS: Record<number, { color: string; bg: string; label: string }> = {
+  1: { color: '#2563EB', bg: '#EFF6FF', label: '1. Intake' },
+  2: { color: '#0891B2', bg: '#ECFEFF', label: '2. Hygiene & Rules' },
+  3: { color: '#7C3AED', bg: '#F5F3FF', label: '3. Postal & Media' },
+  4: { color: '#9333EA', bg: '#FAF5FF', label: '4. NCOA & Match' },
+  5: { color: '#DC2626', bg: '#FEF2F2', label: '5. Suppression' },
+  6: { color: '#059669', bg: '#ECFDF5', label: '6. Selection & Cap' },
+  7: { color: '#142B4A', bg: '#F1F5F9', label: '7. Output & Reporting' },
+}
+
+const COLS = 3
+const NODE_W = 224
+const NODE_H = 100
+const GAP_X = 64
+const GAP_Y = 56
+const PAD = 36
+
+function getSnakeCoords(idx: number): { x: number; y: number } {
+  const row = Math.floor(idx / COLS)
+  const colInRow = idx % COLS
+  const col = row % 2 === 0 ? colInRow : COLS - 1 - colInRow
+  return {
+    x: PAD + col * (NODE_W + GAP_X),
+    y: PAD + row * (NODE_H + GAP_Y),
+  }
 }
 
 export function PipelineDesignerPage() {
@@ -94,14 +123,26 @@ export function PipelineDesignerPage() {
   const [partnerId, setPartnerId] = useState('')
   const [widgets, setWidgets] = useState<WidgetDef[]>([])
   const [paletteSearch, setPaletteSearch] = useState('')
+  const [openStages, setOpenStages] = useState<Record<number, boolean>>({ 1: true, 2: true, 3: true, 4: true, 5: true, 6: true, 7: true })
   const [pipelines, setPipelines] = useState<PipelineVersion[]>([])
   const [activePipeId, setActivePipeId] = useState<number | null>(null)
-  const [pipeName, setPipeName] = useState('Custom Partner Pipeline')
+  const [pipeName, setPipeName] = useState('Standard Pipeline')
   const [nodes, setNodes] = useState<FlowNode[]>([])
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null)
   const [inspectorTab, setInspectorTab] = useState<'settings' | 'csi'>('settings')
   const [csiFlags, setCsiFlags] = useState<CsiFlag[]>([])
   const [saving, setSaving] = useState(false)
+
+  // Bottom collapsible drawers
+  const [showHistory, setShowHistory] = useState(false)
+  const [showSources, setShowSources] = useState(false)
+  const [sources, setSources] = useState<PartnerSourcesSummary>({ layouts: [], ruleSets: [], campaigns: [], suppressions: [] })
+
+  // Interactive Zoom & Pan Canvas state
+  const [zoom, setZoom] = useState(0.92)
+  const [pan, setPan] = useState({ x: 16, y: 12 })
+  const [dragging, setDragging] = useState(false)
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null)
 
   useEffect(() => {
     apiRequest<WidgetDef[]>('/api/v1/widgets').then((wList) => {
@@ -133,6 +174,14 @@ export function PipelineDesignerPage() {
       }
     })
     apiRequest<CsiFlag[]>(`/api/v1/csi-flags?partner_id=${pid}`).then(setCsiFlags).catch(() => setCsiFlags([]))
+    Promise.all([
+      apiRequest<Array<{ id: number; name: string; version: number; is_active: boolean }>>(`/api/v1/partners/${pid}/layouts`).catch(() => []),
+      apiRequest<Array<{ id: number; name: string; version: number; status: string }>>('/api/v1/rules/rule-sets').catch(() => []),
+      apiRequest<Array<{ id: number; campaign_code: string; product_code: string; target_mail_volume: number | null }>>(`/api/v1/campaigns?partner_id=${pid}`).catch(() => []),
+      apiRequest<Array<{ id: number; name: string; list_type: string; record_count: number }>>('/api/v1/suppression/lists').catch(() => []),
+    ]).then(([layouts, ruleSets, campaigns, suppressions]) => {
+      setSources({ layouts, ruleSets, campaigns, suppressions })
+    })
   }
 
   useEffect(() => {
@@ -158,7 +207,7 @@ export function PipelineDesignerPage() {
     setNodes([...nodes, newNode])
     setSelectedNodeId(newNode.node_id)
     setInspectorTab('settings')
-    notify('success', `Added "${w.name}" to flowchart`)
+    notify('success', `Added "${w.name}" to canvas`)
   }
 
   function removeNode(nodeId: string) {
@@ -191,6 +240,22 @@ export function PipelineDesignerPage() {
     )
   }
 
+  function validatePipelineGraph() {
+    const enabled = nodes.filter((n) => n.enabled)
+    if (enabled.length === 0) {
+      notify('error', 'Validation failed: enable at least one stage/widget in the flowchart.')
+      return
+    }
+    const unpublishedCustom = enabled
+      .map((n) => widgetMap.get(n.widget_key))
+      .filter((w) => w && w.status !== 'PUBLISHED')
+    if (unpublishedCustom.length > 0) {
+      notify('error', `Unpublished widget(s) in flow: ${unpublishedCustom.map((w) => w?.name).join(', ')}`)
+      return
+    }
+    notify('success', `Pipeline valid: ${enabled.length} active widget(s) verified across stages.`)
+  }
+
   function resetToStandardFlow() {
     const standardNodes: FlowNode[] = widgets
       .filter((w) => w.status === 'PUBLISHED')
@@ -203,7 +268,7 @@ export function PipelineDesignerPage() {
       }))
     setNodes(standardNodes)
     setSelectedNodeId(standardNodes.find((n) => n.widget_key === 'client_rules')?.node_id || standardNodes[0]?.node_id || null)
-    notify('success', 'Loaded standard 7-stage flowchart (click Save & Activate to apply)')
+    notify('success', 'Loaded standard 7-stage flowchart (click Publish Pipeline to apply)')
   }
 
   async function saveDraft(andPublish = false) {
@@ -220,7 +285,7 @@ export function PipelineDesignerPage() {
       })
       if (andPublish) {
         await apiRequest(`/api/v1/pipelines/${saved.id}/publish`, { method: 'POST' })
-        notify('success', `Pipeline v${saved.version} saved & activated for partner`)
+        notify('success', `Pipeline v${saved.version} published & activated`)
       } else {
         notify('success', `Saved Pipeline Draft v${saved.version}`)
       }
@@ -259,49 +324,45 @@ export function PipelineDesignerPage() {
     return w.name.toLowerCase().includes(q) || w.stage_name.toLowerCase().includes(q) || w.key.toLowerCase().includes(q)
   })
 
+  // Compute SVG canvas dimensions for the 3-column snake grid
+  const totalRows = Math.max(1, Math.ceil(nodes.length / COLS))
+  const canvasW = PAD * 2 + COLS * NODE_W + (COLS - 1) * GAP_X
+  const canvasH = PAD * 2 + totalRows * NODE_H + (totalRows - 1) * GAP_Y
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+      {/* Top Header Bar */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: 12 }}>
         <div>
-          <h1>Visual Flowchart Pipeline Designer</h1>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <h1>Pipeline Designer</h1>
+            {currentPipe && <StatusBadge status={currentPipe.status} />}
+          </div>
           <p style={{ color: 'var(--color-text-secondary)', fontSize: 13, marginTop: 4 }}>
-            Configure each partner bank&apos;s live execution graph — add, drop, reorder, and tune every widget
+            Configure, zoom/pan, validate, and publish each partner bank&apos;s live mailing workflow
           </p>
         </div>
 
-        <div style={{ display: 'flex', gap: 10, alignItems: 'end', flexWrap: 'wrap' }}>
-          <Select label="Partner Bank" value={partnerId} onChange={(e) => setPartnerId(e.target.value)}>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'end', flexWrap: 'wrap' }}>
+          <Select label="Partner" value={partnerId} onChange={(e) => setPartnerId(e.target.value)}>
             {partners.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name} ({p.code})
               </option>
             ))}
           </Select>
-          {pipelines.length > 1 && (
-            <Select
-              label="Version"
-              value={activePipeId ? String(activePipeId) : ''}
-              onChange={(e) => {
-                const picked = pipelines.find((p) => String(p.id) === e.target.value)
-                if (picked) {
-                  setActivePipeId(picked.id)
-                  setPipeName(picked.name)
-                  setNodes(picked.nodes_json.map((n, i) => ({ ...n, order: i + 1 })))
-                  setSelectedNodeId(picked.nodes_json[0]?.node_id || null)
-                }
-              }}
-            >
-              {pipelines.map((p) => (
-                <option key={p.id} value={p.id}>
-                  v{p.version} — {p.status} ({p.nodes_json.filter((n) => n.enabled).length} active)
-                </option>
-              ))}
-            </Select>
-          )}
-          {currentPipe && <StatusBadge status={currentPipe.status} />}
+          <Input
+            label="Pipeline Name"
+            value={pipeName}
+            onChange={(e) => setPipeName(e.target.value)}
+            style={{ width: 190 }}
+          />
+          <Button variant="secondary" onClick={validatePipelineGraph}>
+            <ShieldCheck size={14} /> Validate
+          </Button>
           {canEditDraft && (
             <Button variant="secondary" onClick={resetToStandardFlow}>
-              Reset Standard
+              Reset
             </Button>
           )}
           {canEditDraft && (
@@ -311,7 +372,7 @@ export function PipelineDesignerPage() {
           )}
           {canPublish && (
             <Button loading={saving} onClick={() => saveDraft(true)}>
-              <CheckCircle2 size={14} /> Save &amp; Activate
+              <CheckCircle2 size={14} /> Publish Pipeline
             </Button>
           )}
           {partnerId && (
@@ -324,118 +385,107 @@ export function PipelineDesignerPage() {
 
       <WorkflowStepper
         currentStep={2}
-        purpose="Select a Partner Bank, add or remove widgets from the Widget Palette, click any node on the flowchart canvas to customize its settings, and click 'Save & Activate' so every job for that bank uses this exact graph."
+        purpose="Select a Partner, inspect or add stages/widgets on the left, pan & zoom the interactive canvas to click any node, tune its settings on the right, and click Publish Pipeline."
       />
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 14 }}>
-        <StatCard label="Active Nodes" value={nodes.filter((n) => n.enabled).length} accent="primary" />
-        <StatCard label="Bypassed Nodes" value={nodes.filter((n) => !n.enabled).length} accent="warning" />
-        <StatCard
-          label="Live Published"
-          value={
-            pipelines.find((p) => p.status === 'PUBLISHED')
-              ? `v${pipelines.find((p) => p.status === 'PUBLISHED')?.version}`
-              : 'None'
-          }
-          accent="success"
-        />
-        <StatCard label="CSI Flags" value={csiFlags.length} />
-      </div>
-
-      {/* 7-Stage Pipeline Overview Strip */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 6,
-          flexWrap: 'wrap',
-          padding: '10px 14px',
-          borderRadius: 'var(--radius-md)',
-          backgroundColor: 'var(--color-surface)',
-          border: '1px solid var(--color-border)',
-          fontSize: 12,
-        }}
-      >
-        <strong style={{ color: 'var(--color-navy)', marginRight: 6 }}>7-Stage Flow:</strong>
-        {[1, 2, 3, 4, 5, 6, 7].map((stNum, idx) => {
-          const cnt = nodes.filter((n) => n.enabled && widgetMap.get(n.widget_key)?.stage_number === stNum).length
-          const acc = STAGE_ACCENTS[stNum]
-          const labels = ['Intake', 'Hygiene', 'Media', 'Match', 'Suppression', 'Selection', 'Output']
-          return (
-            <span key={stNum} style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-              <span
-                style={{
-                  padding: '3px 8px',
-                  borderRadius: 999,
-                  backgroundColor: cnt > 0 ? acc.bg : '#F1F5F9',
-                  color: cnt > 0 ? acc.color : '#94A3B8',
-                  fontWeight: 600,
-                }}
-              >
-                {stNum}. {labels[idx]} ({cnt})
-              </span>
-              {idx < 6 && <span style={{ color: '#94A3B8' }}>→</span>}
-            </span>
-          )
-        })}
-      </div>
-
-      {/* 3-Pane Studio Layout */}
-      <div style={{ display: 'grid', gridTemplateColumns: '270px 1fr 330px', gap: 18, alignItems: 'start' }}>
-        {/* Left Pane: Searchable Widget Palette */}
-        <Card title={`Widget Palette (${filteredPalette.length})`}>
+      {/* 3-Pane Interactive Studio */}
+      <div style={{ display: 'grid', gridTemplateColumns: '260px 1fr 330px', gap: 16, alignItems: 'stretch' }}>
+        {/* Left Pane: Searchable Stage Accordion */}
+        <Card title="Pipeline Stages">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
             <Input
-              label="Filter widgets"
-              placeholder="Search stage or name..."
+              label=""
+              placeholder="Search stages or widgets..."
               value={paletteSearch}
               onChange={(e) => setPaletteSearch(e.target.value)}
             />
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxHeight: 620, overflowY: 'auto' }}>
-              {filteredPalette.map((w) => {
-                const accent = STAGE_ACCENTS[w.stage_number] || STAGE_ACCENTS[1]
-                const inFlow = nodes.some((n) => n.widget_key === w.key)
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 510, overflowY: 'auto' }}>
+              {[1, 2, 3, 4, 5, 6, 7].map((stageNum) => {
+                const stageInfo = STAGE_ACCENTS[stageNum]
+                const stageWidgets = filteredPalette.filter((w) => w.stage_number === stageNum)
+                if (stageWidgets.length === 0) return null
+                const isOpen = openStages[stageNum] ?? true
                 return (
                   <div
-                    key={w.key}
+                    key={stageNum}
                     style={{
-                      padding: '10px 12px',
-                      borderRadius: 'var(--radius-sm)',
                       border: '1px solid var(--color-border)',
-                      borderLeft: `3px solid ${accent.color}`,
-                      backgroundColor: 'var(--color-surface)',
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      gap: 8,
+                      borderRadius: 8,
+                      overflow: 'hidden',
                     }}
                   >
-                    <div>
-                      <div style={{ fontSize: 12, fontWeight: 600 }}>{w.name}</div>
-                      <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
-                        Stage {w.stage_number}: {w.stage_name}
+                    <button
+                      type="button"
+                      onClick={() => setOpenStages((p) => ({ ...p, [stageNum]: !isOpen }))}
+                      style={{
+                        width: '100%',
+                        padding: '8px 10px',
+                        backgroundColor: stageInfo.bg,
+                        color: stageInfo.color,
+                        border: 'none',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        fontSize: 12,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <span>{stageInfo.label}</span>
+                      {isOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                    </button>
+                    {isOpen && (
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: 6, backgroundColor: '#FFFFFF' }}>
+                        {stageWidgets.map((w) => {
+                          const existing = nodes.find((n) => n.widget_key === w.key)
+                          const isSelected = existing?.node_id === selectedNodeId
+                          return (
+                            <div
+                              key={w.key}
+                              onClick={() => {
+                                if (existing) {
+                                  setSelectedNodeId(existing.node_id)
+                                  setInspectorTab('settings')
+                                }
+                              }}
+                              style={{
+                                padding: '6px 8px',
+                                borderRadius: 6,
+                                border: isSelected ? `1px solid ${stageInfo.color}` : '1px solid transparent',
+                                backgroundColor: isSelected ? stageInfo.bg : '#F8FAFC',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                gap: 6,
+                                cursor: existing ? 'pointer' : 'default',
+                              }}
+                            >
+                              <div style={{ minWidth: 0 }}>
+                                <div style={{ fontSize: 12, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                  {w.name}
+                                </div>
+                                {w.execution_mode && w.execution_mode !== 'BUILTIN' && (
+                                  <div style={{ fontSize: 10, color: stageInfo.color, fontWeight: 700 }}>
+                                    {w.execution_mode}
+                                  </div>
+                                )}
+                              </div>
+                              {existing ? (
+                                <span style={{ fontSize: 10, fontWeight: 700, color: existing.enabled ? '#166534' : '#64748B' }}>
+                                  {existing.enabled ? 'Active' : 'Skip'}
+                                </span>
+                              ) : (
+                                canEditDraft && (
+                                  <Button size="sm" variant="secondary" onClick={() => addWidgetToFlow(w)}>
+                                    <Plus size={11} />
+                                  </Button>
+                                )
+                              )}
+                            </div>
+                          )
+                        })}
                       </div>
-                    </div>
-                    {canEditDraft &&
-                      (inFlow ? (
-                        <span
-                          style={{
-                            fontSize: 11,
-                            fontWeight: 600,
-                            color: 'var(--color-success)',
-                            padding: '3px 7px',
-                            borderRadius: 6,
-                            backgroundColor: 'var(--color-success-bg)',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          In Flow ✓
-                        </span>
-                      ) : (
-                        <Button size="sm" variant="secondary" onClick={() => addWidgetToFlow(w)}>
-                          <Plus size={12} /> Add
-                        </Button>
-                      ))}
+                    )}
                   </div>
                 )
               })}
@@ -443,223 +493,255 @@ export function PipelineDesignerPage() {
           </div>
         </Card>
 
-        {/* Center Pane: Dotted Visual Flowchart Canvas */}
+        {/* Center Pane: Interactive Zoom & Pan Dot-Grid Canvas Sheet */}
         <div
+          onMouseDown={(e) => {
+            if ((e.target as HTMLElement).closest('[data-canvas-interactive="true"]')) return
+            setDragging(true)
+            dragStartRef.current = { x: e.clientX - pan.x, y: e.clientY - pan.y }
+          }}
+          onMouseMove={(e) => {
+            if (!dragging || !dragStartRef.current) return
+            setPan({ x: e.clientX - dragStartRef.current.x, y: e.clientY - dragStartRef.current.y })
+          }}
+          onMouseUp={() => {
+            setDragging(false)
+            dragStartRef.current = null
+          }}
+          onMouseLeave={() => {
+            setDragging(false)
+            dragStartRef.current = null
+          }}
+          onWheel={(e) => {
+            if (e.ctrlKey || e.metaKey) {
+              e.preventDefault()
+              const delta = e.deltaY < 0 ? 0.08 : -0.08
+              setZoom((z) => Math.max(0.5, Math.min(1.5, Number((z + delta).toFixed(2)))))
+            }
+          }}
           style={{
+            position: 'relative',
+            minHeight: 560,
+            overflow: 'hidden',
             borderRadius: 'var(--radius-md)',
             border: '1px solid var(--color-border)',
             backgroundColor: '#F8FAFC',
-            backgroundImage: 'radial-gradient(#CBD5E1 1px, transparent 1px)',
+            backgroundImage: 'radial-gradient(#CBD5E1 1.2px, transparent 1.2px)',
             backgroundSize: '20px 20px',
-            padding: 20,
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 16,
+            cursor: dragging ? 'grabbing' : 'grab',
+            userSelect: 'none',
           }}
         >
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 10 }}>
-            <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-navy)' }}>
-              Execution Flowchart ({nodes.filter((n) => n.enabled).length} active steps)
-            </div>
-            <Input
-              label="Pipeline Name"
-              value={pipeName}
-              onChange={(e) => setPipeName(e.target.value)}
-              style={{ width: 240, backgroundColor: '#FFFFFF' }}
-            />
+          {/* Top-left canvas badge */}
+          <div
+            data-canvas-interactive="true"
+            style={{
+              position: 'absolute',
+              top: 12,
+              left: 12,
+              zIndex: 5,
+              padding: '6px 12px',
+              borderRadius: 999,
+              backgroundColor: '#FFFFFF',
+              border: '1px solid var(--color-border)',
+              fontSize: 12,
+              fontWeight: 600,
+              boxShadow: 'var(--shadow-sm)',
+            }}
+          >
+            {partners.find((p) => String(p.id) === partnerId)?.code || 'Partner'} · {nodes.filter((n) => n.enabled).length} active steps
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0 }}>
-            {/* START Node */}
-            <div
-              style={{
-                padding: '6px 16px',
-                borderRadius: 999,
-                backgroundColor: 'var(--color-navy)',
-                color: '#FFFFFF',
-                fontSize: 12,
-                fontWeight: 700,
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 6,
-                boxShadow: 'var(--shadow-sm)',
+          {/* Bottom-left Zoom / Fit Controls */}
+          <div
+            data-canvas-interactive="true"
+            style={{
+              position: 'absolute',
+              bottom: 12,
+              left: 12,
+              zIndex: 5,
+              display: 'flex',
+              alignItems: 'center',
+              gap: 4,
+              padding: 4,
+              borderRadius: 8,
+              backgroundColor: '#FFFFFF',
+              border: '1px solid var(--color-border)',
+              boxShadow: 'var(--shadow-sm)',
+            }}
+          >
+            <Button size="sm" variant="secondary" title="Zoom in" onClick={() => setZoom((z) => Math.min(1.5, Number((z + 0.1).toFixed(2))))}>
+              <Plus size={13} />
+            </Button>
+            <Button size="sm" variant="secondary" title="Zoom out" onClick={() => setZoom((z) => Math.max(0.5, Number((z - 0.1).toFixed(2))))}>
+              <Minus size={13} />
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              title="Fit & Reset view"
+              onClick={() => {
+                setZoom(0.92)
+                setPan({ x: 16, y: 12 })
               }}
             >
-              <Play size={12} /> START: Staged Intake File
-            </div>
+              <Maximize2 size={13} />
+            </Button>
+            <span style={{ fontSize: 11, fontWeight: 600, padding: '0 6px', color: 'var(--color-text-secondary)' }}>
+              {Math.round(zoom * 100)}%
+            </span>
+          </div>
+
+          {/* Transformed Canvas Sheet */}
+          <div
+            style={{
+              transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+              transformOrigin: '0 0',
+              width: canvasW,
+              height: canvasH,
+              position: 'relative',
+            }}
+          >
+            {/* SVG Orthogonal Snake Connectors */}
+            <svg
+              width={canvasW}
+              height={canvasH}
+              style={{ position: 'absolute', top: 0, left: 0, pointerEvents: 'none' }}
+            >
+              <defs>
+                <marker id="mf-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+                  <polygon points="0,1 8,4 0,7" fill="#64748B" />
+                </marker>
+              </defs>
+              {nodes.map((_, idx) => {
+                if (idx >= nodes.length - 1) return null
+                const a = getSnakeCoords(idx)
+                const b = getSnakeCoords(idx + 1)
+                const sameRow = Math.floor(idx / COLS) === Math.floor((idx + 1) / COLS)
+                let d = ''
+                if (sameRow) {
+                  const goingRight = b.x > a.x
+                  const startX = goingRight ? a.x + NODE_W : a.x
+                  const endX = goingRight ? b.x - 4 : b.x + NODE_W + 4
+                  const midY = a.y + NODE_H / 2
+                  d = `M ${startX} ${midY} L ${endX} ${midY}`
+                } else {
+                  const startX = a.x + NODE_W / 2
+                  const startY = a.y + NODE_H
+                  const endX = b.x + NODE_W / 2
+                  const endY = b.y - 4
+                  d = `M ${startX} ${startY} L ${endX} ${endY}`
+                }
+                return <path key={`edge-${idx}`} d={d} stroke="#94A3B8" strokeWidth="2" fill="none" markerEnd="url(#mf-arrow)" />
+              })}
+            </svg>
 
             {nodes.length === 0 ? (
               <div
                 style={{
-                  marginTop: 16,
-                  padding: 28,
-                  borderRadius: 'var(--radius-md)',
+                  position: 'absolute',
+                  top: 80,
+                  left: 120,
+                  padding: 24,
+                  borderRadius: 10,
                   backgroundColor: '#FFFFFF',
                   border: '1px dashed var(--color-border)',
-                  color: 'var(--color-text-secondary)',
                   fontSize: 13,
                 }}
               >
-                No widgets on canvas. Click <strong>+ Add</strong> in the Widget Palette to build this partner&apos;s flow.
+                No widgets on canvas. Click <strong>+</strong> in Pipeline Stages to add steps.
               </div>
             ) : (
               nodes.map((node, idx) => {
+                const { x, y } = getSnakeCoords(idx)
                 const def = widgetMap.get(node.widget_key)
                 const accent = STAGE_ACCENTS[def?.stage_number ?? 1] || STAGE_ACCENTS[1]
                 const isSelected = node.node_id === selectedNodeId
-                const previewChips = Object.entries(node.settings_override || {})
-                  .filter(([, v]) => v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && v.length === 0))
-                  .slice(0, 3)
+                const overrideCount = Object.keys(node.settings_override || {}).length
 
                 return (
-                  <div key={node.node_id} style={{ width: '100%', maxWidth: 560, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                    {/* SVG Connector Arrow */}
-                    <svg width="24" height="24" viewBox="0 0 24 24" style={{ display: 'block' }}>
-                      <line x1="12" y1="0" x2="12" y2="18" stroke="#94A3B8" strokeWidth="2" />
-                      <polygon points="7,15 17,15 12,22" fill="#94A3B8" />
-                    </svg>
+                  <div
+                    key={node.node_id}
+                    data-canvas-interactive="true"
+                    onClick={() => {
+                      setSelectedNodeId(node.node_id)
+                      setInspectorTab('settings')
+                    }}
+                    style={{
+                      position: 'absolute',
+                      left: x,
+                      top: y,
+                      width: NODE_W,
+                      height: NODE_H,
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      border: isSelected ? '2px solid #059669' : '1px solid #CBD5E1',
+                      backgroundColor: isSelected ? '#ECFDF5' : node.enabled ? '#FFFFFF' : '#F1F5F9',
+                      opacity: node.enabled ? 1 : 0.65,
+                      boxShadow: isSelected ? '0 8px 20px rgba(5, 150, 105, 0.18)' : '0 2px 6px rgba(15, 23, 42, 0.06)',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      justifyContent: 'space-between',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <span
+                        style={{
+                          fontSize: 10,
+                          fontWeight: 700,
+                          padding: '2px 7px',
+                          borderRadius: 999,
+                          backgroundColor: accent.bg,
+                          color: accent.color,
+                        }}
+                      >
+                        Stage {def?.stage_number ?? '?'}
+                      </span>
+                      <span style={{ fontSize: 10, fontWeight: 700, color: node.enabled ? '#166534' : '#64748B' }}>
+                        #{idx + 1} {node.enabled ? '' : '· SKIP'}
+                      </span>
+                    </div>
 
-                    {/* Flowchart Node Card */}
-                    <div
-                      onClick={() => {
-                        setSelectedNodeId(node.node_id)
-                        setInspectorTab('settings')
-                      }}
-                      style={{
-                        width: '100%',
-                        padding: '12px 14px',
-                        borderRadius: 'var(--radius-md)',
-                        border: isSelected ? `2px solid ${accent.color}` : '1px solid var(--color-border)',
-                        borderLeft: `5px solid ${node.enabled ? accent.color : '#94A3B8'}`,
-                        backgroundColor: node.enabled ? '#FFFFFF' : '#F1F5F9',
-                        opacity: node.enabled ? 1 : 0.7,
-                        boxShadow: isSelected ? '0 6px 18px rgba(23, 78, 166, 0.14)' : 'var(--shadow-sm)',
-                        cursor: 'pointer',
-                        transition: 'box-shadow 150ms ease, border-color 150ms ease',
-                      }}
-                    >
-                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
-                        <div>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                            <span
-                              style={{
-                                fontSize: 11,
-                                fontWeight: 700,
-                                padding: '2px 8px',
-                                borderRadius: 999,
-                                backgroundColor: accent.bg,
-                                color: accent.color,
-                              }}
-                            >
-                              Stage {def?.stage_number ?? '?'} · {def?.stage_name ?? 'Step'}
-                            </span>
-                            <span style={{ fontWeight: 700, fontSize: 14, color: 'var(--color-navy)' }}>
-                              {def?.name || node.widget_key}
-                            </span>
-                            {!node.enabled && (
-                              <span style={{ fontSize: 11, fontWeight: 700, color: '#64748B' }}>BYPASSED</span>
-                            )}
-                          </div>
-                          <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginTop: 4 }}>
-                            {def?.description || node.widget_key}
-                          </div>
-                          {previewChips.length > 0 && (
-                            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 }}>
-                              {previewChips.map(([k, v]) => (
-                                <span
-                                  key={k}
-                                  style={{
-                                    fontSize: 11,
-                                    padding: '2px 7px',
-                                    borderRadius: 6,
-                                    backgroundColor: '#F8FAFC',
-                                    border: '1px solid var(--color-border)',
-                                    fontFamily: 'monospace',
-                                  }}
-                                >
-                                  {k}: {Array.isArray(v) ? v.join(',') : String(v)}
-                                </span>
-                              ))}
-                            </div>
-                          )}
+                    <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--color-navy)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                      {def?.name || node.widget_key}
+                    </div>
+
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: 'var(--color-text-secondary)' }}>
+                      <span>{overrideCount > 0 ? `${overrideCount} config param(s)` : def?.execution_mode || 'BUILTIN'}</span>
+                      {canEditDraft && (
+                        <div style={{ display: 'flex', gap: 3 }} onClick={(e) => e.stopPropagation()}>
+                          <button type="button" title="Move Up" disabled={idx === 0} onClick={() => moveNode(idx, -1)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2 }}>
+                            <ArrowUp size={11} />
+                          </button>
+                          <button type="button" title="Move Down" disabled={idx === nodes.length - 1} onClick={() => moveNode(idx, 1)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2 }}>
+                            <ArrowDown size={11} />
+                          </button>
+                          <button type="button" title="Toggle" onClick={() => toggleNode(node.node_id)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2, fontSize: 10, fontWeight: 700 }}>
+                            {node.enabled ? 'Skip' : 'On'}
+                          </button>
+                          <button type="button" title="Remove" onClick={() => removeNode(node.node_id)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2, color: '#DC2626' }}>
+                            <Trash2 size={11} />
+                          </button>
                         </div>
-
-                        {canEditDraft && (
-                          <div style={{ display: 'flex', gap: 4, flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
-                            <Button
-                              size="sm"
-                              variant={isSelected ? 'primary' : 'secondary'}
-                              onClick={() => {
-                                setSelectedNodeId(node.node_id)
-                                setInspectorTab('settings')
-                              }}
-                            >
-                              <Settings2 size={12} />
-                            </Button>
-                            <Button size="sm" variant="secondary" onClick={() => moveNode(idx, -1)} disabled={idx === 0}>
-                              <ArrowUp size={12} />
-                            </Button>
-                            <Button
-                              size="sm"
-                              variant="secondary"
-                              onClick={() => moveNode(idx, 1)}
-                              disabled={idx === nodes.length - 1}
-                            >
-                              <ArrowDown size={12} />
-                            </Button>
-                            <Button size="sm" variant="secondary" onClick={() => toggleNode(node.node_id)}>
-                              {node.enabled ? 'Skip' : 'On'}
-                            </Button>
-                            <Button size="sm" variant="danger" onClick={() => removeNode(node.node_id)}>
-                              <Trash2 size={12} />
-                            </Button>
-                          </div>
-                        )}
-                      </div>
+                      )}
                     </div>
                   </div>
                 )
               })
             )}
-
-            {/* END Node */}
-            <svg width="24" height="24" viewBox="0 0 24 24" style={{ display: 'block' }}>
-              <line x1="12" y1="0" x2="12" y2="18" stroke="#94A3B8" strokeWidth="2" />
-              <polygon points="7,15 17,15 12,22" fill="#94A3B8" />
-            </svg>
-            <div
-              style={{
-                padding: '6px 16px',
-                borderRadius: 999,
-                backgroundColor: '#059669',
-                color: '#FFFFFF',
-                fontSize: 12,
-                fontWeight: 700,
-                boxShadow: 'var(--shadow-sm)',
-              }}
-            >
-              OUTPUT: Mail-Ready CSV + Rejects + Compliance PDF
-            </div>
           </div>
         </div>
 
-        {/* Right Pane: Tabbed Inspector (Node Settings | CSI Flags) */}
+        {/* Right Pane: Stage & Widget Inspector + CSI Flags */}
         <Card
           title={inspectorTab === 'settings' ? (selectedDef ? selectedDef.name : 'Node Inspector') : 'Partner CSI Flags'}
           action={
             <div style={{ display: 'flex', gap: 4 }}>
-              <Button
-                size="sm"
-                variant={inspectorTab === 'settings' ? 'primary' : 'secondary'}
-                onClick={() => setInspectorTab('settings')}
-              >
-                Node
+              <Button size="sm" variant={inspectorTab === 'settings' ? 'primary' : 'secondary'} onClick={() => setInspectorTab('settings')}>
+                <Settings2 size={12} /> Node
               </Button>
-              <Button
-                size="sm"
-                variant={inspectorTab === 'csi' ? 'primary' : 'secondary'}
-                onClick={() => setInspectorTab('csi')}
-              >
+              <Button size="sm" variant={inspectorTab === 'csi' ? 'primary' : 'secondary'} onClick={() => setInspectorTab('csi')}>
                 CSI
               </Button>
             </div>
@@ -668,10 +750,10 @@ export function PipelineDesignerPage() {
           {inspectorTab === 'settings' ? (
             !selectedNode || !selectedDef ? (
               <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>
-                Click any widget node on the flowchart canvas to inspect and customize its settings.
+                Click any node on the canvas to inspect and tune its parameters.
               </div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxHeight: 510, overflowY: 'auto' }}>
                 <div
                   style={{
                     padding: 10,
@@ -681,9 +763,10 @@ export function PipelineDesignerPage() {
                     fontSize: 11,
                   }}
                 >
+                  <div><strong>Stage:</strong> {selectedDef.stage_number}. {selectedDef.stage_name}</div>
                   <div><strong>Inputs:</strong> {selectedDef.inputs_summary || 'Upstream rows'}</div>
                   <div><strong>Outputs:</strong> {selectedDef.outputs_summary || 'Processed rows'}</div>
-                  <div><strong>Data Source:</strong> {selectedDef.data_owner}</div>
+                  <div><strong>Owner:</strong> {selectedDef.data_owner}</div>
                 </div>
 
                 {selectedDef.settings_schema_json.length === 0 ? (
@@ -828,6 +911,123 @@ export function PipelineDesignerPage() {
             </div>
           )}
         </Card>
+      </div>
+
+      {/* Bottom Collapsible Drawer 1: Pipeline Version History */}
+      <div className="mf-card" style={{ padding: 0 }}>
+        <button
+          type="button"
+          onClick={() => setShowHistory((s) => !s)}
+          style={{
+            width: '100%',
+            padding: '12px 16px',
+            border: 'none',
+            background: 'transparent',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            fontWeight: 700,
+            fontSize: 13,
+            cursor: 'pointer',
+          }}
+        >
+          <span>Pipeline version history ({pipelines.length})</span>
+          {showHistory ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+        </button>
+        {showHistory && (
+          <div style={{ padding: '0 16px 14px', display: 'flex', gap: 10, flexWrap: 'wrap' }}>
+            {pipelines.map((p) => (
+              <div
+                key={p.id}
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: 8,
+                  border: p.id === activePipeId ? '1px solid var(--color-primary)' : '1px solid var(--color-border)',
+                  backgroundColor: 'var(--color-bg)',
+                  fontSize: 12,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 10,
+                }}
+              >
+                <div>
+                  <strong>{p.name}</strong> · v{p.version} ({p.status})
+                </div>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setActivePipeId(p.id)
+                    setPipeName(p.name)
+                    setNodes(p.nodes_json.map((n, i) => ({ ...n, order: i + 1 })))
+                    setSelectedNodeId(p.nodes_json[0]?.node_id || null)
+                  }}
+                >
+                  Load
+                </Button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Collapsible Drawer 2: Partner Configuration Sources */}
+      <div className="mf-card" style={{ padding: 0 }}>
+        <button
+          type="button"
+          onClick={() => setShowSources((s) => !s)}
+          style={{
+            width: '100%',
+            padding: '12px 16px',
+            border: 'none',
+            background: 'transparent',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            fontWeight: 700,
+            fontSize: 13,
+            cursor: 'pointer',
+          }}
+        >
+          <span>Partner configuration sources</span>
+          {showSources ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+        </button>
+        {showSources && (
+          <div style={{ padding: '0 16px 16px', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12, fontSize: 12 }}>
+            <div style={{ padding: 10, borderRadius: 8, border: '1px solid var(--color-border)', backgroundColor: 'var(--color-bg)' }}>
+              <div style={{ fontWeight: 700, marginBottom: 4 }}>Published File Layouts ({sources.layouts.length})</div>
+              {sources.layouts.slice(0, 3).map((l) => (
+                <div key={l.id} style={{ color: 'var(--color-text-secondary)' }}>
+                  v{l.version} · {l.name} {l.is_active ? '✓' : ''}
+                </div>
+              ))}
+            </div>
+            <div style={{ padding: 10, borderRadius: 8, border: '1px solid var(--color-border)', backgroundColor: 'var(--color-bg)' }}>
+              <div style={{ fontWeight: 700, marginBottom: 4 }}>Rulesets ({sources.ruleSets.length})</div>
+              {sources.ruleSets.slice(0, 3).map((r) => (
+                <div key={r.id} style={{ color: 'var(--color-text-secondary)' }}>
+                  v{r.version} · {r.name} ({r.status})
+                </div>
+              ))}
+            </div>
+            <div style={{ padding: 10, borderRadius: 8, border: '1px solid var(--color-border)', backgroundColor: 'var(--color-bg)' }}>
+              <div style={{ fontWeight: 700, marginBottom: 4 }}>Suppression Lists ({sources.suppressions.length})</div>
+              {sources.suppressions.slice(0, 3).map((s) => (
+                <div key={s.id} style={{ color: 'var(--color-text-secondary)' }}>
+                  {s.name} ({s.record_count} rows)
+                </div>
+              ))}
+            </div>
+            <div style={{ padding: 10, borderRadius: 8, border: '1px solid var(--color-border)', backgroundColor: 'var(--color-bg)' }}>
+              <div style={{ fontWeight: 700, marginBottom: 4 }}>Campaigns ({sources.campaigns.length})</div>
+              {sources.campaigns.slice(0, 3).map((c) => (
+                <div key={c.id} style={{ color: 'var(--color-text-secondary)' }}>
+                  {c.campaign_code} ({c.product_code})
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   )
