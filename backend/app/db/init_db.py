@@ -33,6 +33,7 @@ from app.models.suppression import (
 )
 from app.models.user import RoleEnum, User
 from app.models.widgets import (  # noqa: F401
+    ArchivedVersionRecord,
     IntakeCheck,
     PartnerCsiFlag,
     PartnerPipeline,

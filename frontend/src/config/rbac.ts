@@ -13,6 +13,7 @@ export const ROUTE_ROLES: Record<string, RoleName[]> = {
   '/approvals': ['Admin', 'Data Operations', 'Analyst'],
   '/suppression': ['Admin', 'Data Operations'],
   '/rules': ['Admin', 'Data Operations', 'Analyst'],
+  '/versions': ['Admin', 'Data Operations', 'Analyst', 'Read-only'],
   '/partners': ['Admin', 'Data Operations'],
   '/dbm-reports': ['Admin', 'Data Operations', 'Analyst', 'Read-only'],
   '/admin': ['Admin'],
