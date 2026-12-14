@@ -53,6 +53,7 @@ interface WidgetDef {
 interface FlowNode {
   node_id: string
   widget_key: string
+  stage_number?: number
   enabled: boolean
   order: number
   settings_override: Record<string, unknown>
@@ -200,23 +201,48 @@ export function PipelineDesignerPage() {
     const newNode: FlowNode = {
       node_id: `node_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       widget_key: w.key,
+      stage_number: w.stage_number,
       enabled: true,
       order: nodes.length + 1,
       settings_override: { ...w.default_settings_json },
     }
-    setNodes([...nodes, newNode])
+    // Insert right after the last node belonging to this stage or an earlier stage
+    let insertIdx = nodes.length
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const nodeStage = nodes[i].stage_number ?? widgetMap.get(nodes[i].widget_key)?.stage_number ?? 7
+      if (nodeStage <= w.stage_number) {
+        insertIdx = i + 1
+        break
+      }
+      if (i === 0) insertIdx = 0
+    }
+    const nextNodes = [...nodes.slice(0, insertIdx), newNode, ...nodes.slice(insertIdx)].map((n, i) => ({
+      ...n,
+      order: i + 1,
+    }))
+    setNodes(nextNodes)
     setSelectedNodeId(newNode.node_id)
     setInspectorTab('settings')
-    notify('success', `Added "${w.name}" to canvas`)
+    notify('success', `Added "${w.name}" into Stage ${w.stage_number} (#${insertIdx + 1})`)
   }
 
   function removeNode(nodeId: string) {
+    const target = nodes.find((n) => n.node_id === nodeId)
+    if (target && (target.widget_key === 'file_upload' || target.widget_key === 'file_standardisation')) {
+      notify('error', 'File Intake & Standardisation are mandatory and cannot be removed')
+      return
+    }
     const next = nodes.filter((n) => n.node_id !== nodeId).map((n, i) => ({ ...n, order: i + 1 }))
     setNodes(next)
     if (selectedNodeId === nodeId) setSelectedNodeId(next[0]?.node_id || null)
   }
 
   function toggleNode(nodeId: string) {
+    const target = nodes.find((n) => n.node_id === nodeId)
+    if (target && (target.widget_key === 'file_upload' || target.widget_key === 'file_standardisation')) {
+      notify('error', 'File Intake & Standardisation are mandatory and always active')
+      return
+    }
     setNodes((prev) => prev.map((n) => (n.node_id === nodeId ? { ...n, enabled: !n.enabled } : n)))
   }
 
@@ -717,12 +743,20 @@ export function PipelineDesignerPage() {
                           <button type="button" title="Move Down" disabled={idx === nodes.length - 1} onClick={() => moveNode(idx, 1)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2 }}>
                             <ArrowDown size={11} />
                           </button>
-                          <button type="button" title="Toggle" onClick={() => toggleNode(node.node_id)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2, fontSize: 10, fontWeight: 700 }}>
-                            {node.enabled ? 'Skip' : 'On'}
-                          </button>
-                          <button type="button" title="Remove" onClick={() => removeNode(node.node_id)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2, color: '#DC2626' }}>
-                            <Trash2 size={11} />
-                          </button>
+                          {node.widget_key === 'file_upload' || node.widget_key === 'file_standardisation' ? (
+                            <span style={{ fontSize: 9, fontWeight: 700, padding: '1px 5px', borderRadius: 999, backgroundColor: '#EFF6FF', color: '#1D4ED8' }}>
+                              Required
+                            </span>
+                          ) : (
+                            <>
+                              <button type="button" title="Toggle" onClick={() => toggleNode(node.node_id)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2, fontSize: 10, fontWeight: 700 }}>
+                                {node.enabled ? 'Skip' : 'On'}
+                              </button>
+                              <button type="button" title="Remove" onClick={() => removeNode(node.node_id)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2, color: '#DC2626' }}>
+                                <Trash2 size={11} />
+                              </button>
+                            </>
+                          )}
                         </div>
                       )}
                     </div>
@@ -859,9 +893,33 @@ export function PipelineDesignerPage() {
             )
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {csiFlags.map((flag, idx) => (
+              <div
+                style={{
+                  padding: 8,
+                  borderRadius: 'var(--radius-sm)',
+                  backgroundColor: '#EFF6FF',
+                  border: '1px solid #BFDBFE',
+                  fontSize: 11,
+                  color: '#1E3A8A',
+                  lineHeight: 1.4,
+                }}
+              >
+                <strong>Partner-Level CSI Flags:</strong> Shared across all stages &amp; custom Python/SQL widgets for this partner bank.
+              </div>
+              {csiFlags.map((flag, idx) => {
+                const scopeLabel = flag.flag_key.includes('NCOA')
+                  ? 'Stage 4 · NCOA'
+                  : flag.flag_key.includes('STATE')
+                    ? 'Stage 5 · State Filter'
+                    : 'Partner-wide'
+                return (
                 <div key={flag.flag_key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                  <div style={{ fontSize: 11, fontWeight: 700, fontFamily: 'monospace' }}>{flag.flag_key}</div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, fontFamily: 'monospace' }}>{flag.flag_key}</span>
+                    <span style={{ fontSize: 10, padding: '1px 6px', borderRadius: 999, backgroundColor: '#F1F5F9', color: '#475569' }}>
+                      {scopeLabel}
+                    </span>
+                  </div>
                   {typeof flag.flag_value === 'boolean' ? (
                     <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8 }}>
                       <input
@@ -902,7 +960,8 @@ export function PipelineDesignerPage() {
                     />
                   )}
                 </div>
-              ))}
+                )
+              })}
               {canPublish && csiFlags.length > 0 && (
                 <Button variant="secondary" onClick={saveCsiFlags}>
                   Save CSI Flags

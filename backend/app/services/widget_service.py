@@ -210,15 +210,14 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
         "name": "10. Global Drops",
         "stage_number": 5,
         "stage_name": "Suppression",
-        "description": "Applies global compliance drops across all clients: Deceased, Do-Not-Mail (DMA), Prison, Nursing Home, and Federal DNC.",
+        "description": "Applies global compliance drops across all clients: Deceased (SSA DMF) and Do-Not-Mail (DMA) backed by Acxiom Global Compliance RDS.",
         "inputs_summary": "Candidate records + Acxiom Global Suppression Feed",
         "outputs_summary": "Compliant records + SUPP_DECEASED / SUPP_DO_NOT_MAIL drops",
         "data_owner": "Acxiom Global Compliance RDS",
-        "default_settings_json": {"drop_deceased": True, "drop_do_not_mail": True, "drop_prison_nursing": True},
+        "default_settings_json": {"drop_deceased": True, "drop_do_not_mail": True},
         "settings_schema_json": [
             {"key": "drop_deceased", "label": "Drop Deceased (SSA DMF)", "field_type": "boolean"},
             {"key": "drop_do_not_mail", "label": "Drop Do-Not-Mail (DMA)", "field_type": "boolean"},
-            {"key": "drop_prison_nursing", "label": "Drop Prison / Nursing Home", "field_type": "boolean"},
         ],
         "status": WidgetStatusEnum.PUBLISHED,
         "is_active_default": True,
@@ -408,6 +407,14 @@ def seed_widgets_and_pipelines(db: Session) -> None:
                 )
             )
         db.flush()
+    else:
+        gd = db.query(WidgetDefinition).filter(WidgetDefinition.key == "global_drops").first()
+        if gd and isinstance(gd.default_settings_json, dict) and "drop_prison_nursing" in gd.default_settings_json:
+            gd_spec = next(w for w in CANONICAL_WIDGETS if w["key"] == "global_drops")
+            gd.description = gd_spec["description"]
+            gd.default_settings_json = gd_spec["default_settings_json"]
+            gd.settings_schema_json = gd_spec["settings_schema_json"]
+            db.flush()
 
     active_defaults = [w for w in CANONICAL_WIDGETS if w["is_active_default"]]
     default_nodes = [
