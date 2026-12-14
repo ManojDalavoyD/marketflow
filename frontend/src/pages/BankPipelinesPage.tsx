@@ -81,9 +81,14 @@ export function BankPipelinesPage() {
     setLoading(true)
     try {
       const res = await apiRequest<BankHubResponse>('/partners/pipeline-hub')
-      setData(res)
+      const bankList = Array.isArray(res?.banks) ? res.banks : []
+      setData({
+        banks: bankList,
+        expired_intake_count: Number(res?.expired_intake_count || 0),
+        expired_campaign_count: Number(res?.expired_campaign_count || 0),
+      })
       const initial: Record<number, string> = {}
-      for (const b of res.banks) {
+      for (const b of bankList) {
         if (b.active_pipeline) initial[b.partner_id] = String(b.active_pipeline.id)
       }
       setSelectedPipeByBank(initial)
@@ -158,6 +163,8 @@ export function BankPipelinesPage() {
     }
   }
 
+  const banks = data?.banks || []
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 12 }}>
@@ -166,7 +173,7 @@ export function BankPipelinesPage() {
             Bank Active Pipelines &amp; Auto-Run
           </h1>
           <p style={{ fontSize: 13, color: 'var(--color-text-secondary)', marginTop: 4 }}>
-            Choose each Partner Bank&apos;s active default pipeline in RDS — used automatically for Direct Jobs (when no pipeline is overridden) and S3 Auto-Intake.
+            View each Partner Bank&apos;s current active default pipeline in RDS and switch it anytime — used automatically by Direct Jobs (when no pipeline is overridden) and S3 Auto-Intake.
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -181,180 +188,141 @@ export function BankPipelinesPage() {
         </div>
       </div>
 
-      <Card title="How Default Bank Pipelines Work (Direct Run & S3 Auto-Intake)">
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12, fontSize: 12 }}>
-          <div>
-            <strong>1. Active Default Pipeline (RDS)</strong>
-            <div style={{ color: 'var(--color-text-secondary)', marginTop: 2 }}>
-              Select any pipeline below and click <strong>Set Active</strong>. It becomes the bank&apos;s default in RDS (<code>partners.default_pipeline_id</code>).
-            </div>
+      <Card title="Partner Bank Default Pipelines (Live RDS Mapping)">
+        {loading && banks.length === 0 ? (
+          <div style={{ padding: 20, fontSize: 13, color: 'var(--color-text-secondary)' }}>Loading partner bank pipelines...</div>
+        ) : banks.length === 0 ? (
+          <div style={{ padding: 20, fontSize: 13, color: 'var(--color-text-secondary)' }}>No active partner banks found.</div>
+        ) : (
+          <div className="mf-table-wrap">
+            <table className="mf-table">
+              <thead>
+                <tr>
+                  <th>Partner Bank</th>
+                  <th>Current Active Default Pipeline</th>
+                  <th>Change Default Pipeline</th>
+                  <th>Layout &amp; Campaign</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {banks.map((bank) => (
+                  <tr key={bank.partner_id}>
+                    <td>
+                      <div style={{ fontWeight: 700, color: 'var(--color-navy)' }}>{bank.name}</div>
+                      <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', fontFamily: 'monospace' }}>
+                        {bank.code} · {bank.s3_landing_prefix}
+                      </div>
+                    </td>
+                    <td>
+                      {bank.active_pipeline ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                          <div style={{ fontWeight: 600 }}>
+                            {bank.active_pipeline.name} (v{bank.active_pipeline.version})
+                          </div>
+                          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                            <StatusBadge status={bank.active_pipeline.status} />
+                            <span style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
+                              {bank.active_pipeline.active_steps_count} active steps
+                            </span>
+                          </div>
+                        </div>
+                      ) : (
+                        <span style={{ color: 'var(--color-text-secondary)', fontSize: 12 }}>No active pipeline</span>
+                      )}
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', gap: 6, alignItems: 'center', minWidth: 260 }}>
+                        <select
+                          className="mf-select"
+                          style={{ flex: 1, fontSize: 12 }}
+                          value={selectedPipeByBank[bank.partner_id] || ''}
+                          disabled={!canWrite}
+                          onChange={(e) =>
+                            setSelectedPipeByBank((prev) => ({ ...prev, [bank.partner_id]: e.target.value }))
+                          }
+                        >
+                          {(bank.available_pipelines || []).map((ap) => (
+                            <option key={ap.id} value={ap.id}>
+                              {ap.name} (v{ap.version} · {ap.active_steps_count} steps · {ap.status})
+                              {ap.is_default ? ' ★ ACTIVE' : ''}
+                            </option>
+                          ))}
+                        </select>
+                        {canWrite && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            loading={savingDefaultId === bank.partner_id}
+                            onClick={() => handleSetActiveDefault(bank)}
+                          >
+                            <CheckCircle2 size={13} /> Set Active
+                          </Button>
+                        )}
+                      </div>
+                    </td>
+                    <td style={{ fontSize: 12 }}>
+                      <div>
+                        Layout: <strong>{bank.active_layout ? `v${bank.active_layout.version} (${bank.active_layout.column_count} cols)` : 'None'}</strong>
+                      </div>
+                      <div style={{ color: 'var(--color-text-secondary)' }}>
+                        Campaign: <strong>{bank.active_campaign ? bank.active_campaign.campaign_code : 'AUTO_WEEKLY'}</strong>
+                      </div>
+                      {bank.last_run && (
+                        <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
+                          Last Run #{bank.last_run.id}: {bank.last_run.total_mailable}/{bank.last_run.total_in} mailable
+                        </div>
+                      )}
+                    </td>
+                    <td>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        {canWrite && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            onClick={() => navigate(`/upload?partner_id=${bank.partner_id}`)}
+                          >
+                            <UploadCloud size={13} /> Direct Run
+                          </Button>
+                        )}
+                        {canWrite && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            loading={pollingId === bank.partner_id}
+                            onClick={() => handleS3AutoRun(bank)}
+                          >
+                            <CloudDownload size={13} /> Poll S3
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => navigate(`/pipeline-designer?partner_id=${bank.partner_id}`)}
+                        >
+                          <GitBranch size={13} /> Edit
+                        </Button>
+                        {bank.last_run && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => navigate(`/runs/${bank.last_run!.id}`)}
+                          >
+                            <Play size={13} /> Run
+                          </Button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-          <div>
-            <strong>2. Direct Run (No Pipeline Configured)</strong>
-            <div style={{ color: 'var(--color-text-secondary)', marginTop: 2 }}>
-              When launching a job in <strong>New Job</strong> without selecting a custom pipeline, MarketFlow automatically runs this bank&apos;s Active Default Pipeline.
-            </div>
-          </div>
-          <div>
-            <strong>3. S3 Auto-Intake (SQS + 60s Beat)</strong>
-            <div style={{ color: 'var(--color-text-secondary)', marginTop: 2 }}>
-              Files dropped into a bank&apos;s S3 landing prefix also automatically execute that same Active Default Pipeline and active Campaign from RDS.
-            </div>
-          </div>
-        </div>
+        )}
       </Card>
-
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(370px, 1fr))', gap: 16 }}>
-        {(data?.banks || []).map((bank) => (
-          <Card
-            key={bank.partner_id}
-            title={`${bank.name} (${bank.code})`}
-            action={<StatusBadge status={bank.active_pipeline?.status || 'DRAFT'} />}
-          >
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10, fontSize: 12 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-                <div>
-                  <div style={{ color: 'var(--color-text-secondary)' }}>Active Pipeline (RDS)</div>
-                  <div style={{ fontWeight: 600 }}>
-                    {bank.active_pipeline
-                      ? `${bank.active_pipeline.name} (v${bank.active_pipeline.version} · ${bank.active_pipeline.active_steps_count} steps)`
-                      : 'No published pipeline'}
-                  </div>
-                </div>
-                <div>
-                  <div style={{ color: 'var(--color-text-secondary)' }}>Active Layout</div>
-                  <div style={{ fontWeight: 600 }}>
-                    {bank.active_layout
-                      ? `${bank.active_layout.name} (v${bank.active_layout.version} · ${bank.active_layout.column_count} cols)`
-                      : 'Not configured'}
-                  </div>
-                </div>
-                <div>
-                  <div style={{ color: 'var(--color-text-secondary)' }}>Active Campaign</div>
-                  <div style={{ fontWeight: 600 }}>
-                    {bank.active_campaign
-                      ? `${bank.active_campaign.campaign_code} (${bank.active_campaign.product_code})`
-                      : 'AUTO_WEEKLY fallback'}
-                  </div>
-                </div>
-                <div>
-                  <div style={{ color: 'var(--color-text-secondary)' }}>Staged Ready / Total Runs</div>
-                  <div style={{ fontWeight: 600 }}>
-                    {bank.staged_ready_count} ready · {bank.total_runs} runs
-                  </div>
-                </div>
-              </div>
-
-              <div
-                style={{
-                  padding: '8px 10px',
-                  borderRadius: 6,
-                  backgroundColor: '#F8FAFC',
-                  border: '1px solid var(--color-border)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 6,
-                }}
-              >
-                <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-navy)' }}>
-                  Active Default Pipeline (Direct Run &amp; S3 Auto-Run)
-                </div>
-                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                  <select
-                    className="mf-select"
-                    style={{ flex: 1, fontSize: 12 }}
-                    value={selectedPipeByBank[bank.partner_id] || ''}
-                    disabled={!canWrite}
-                    onChange={(e) =>
-                      setSelectedPipeByBank((prev) => ({ ...prev, [bank.partner_id]: e.target.value }))
-                    }
-                  >
-                    {(bank.available_pipelines || []).map((ap) => (
-                      <option key={ap.id} value={ap.id}>
-                        {ap.name} (v{ap.version} · {ap.active_steps_count} steps · {ap.status})
-                        {ap.is_default ? ' ★ ACTIVE' : ''}
-                      </option>
-                    ))}
-                  </select>
-                  {canWrite && (
-                    <Button
-                      type="button"
-                      size="sm"
-                      loading={savingDefaultId === bank.partner_id}
-                      onClick={() => handleSetActiveDefault(bank)}
-                    >
-                      <CheckCircle2 size={13} /> Set Active
-                    </Button>
-                  )}
-                </div>
-              </div>
-
-              <div
-                style={{
-                  padding: '8px 10px',
-                  borderRadius: 6,
-                  backgroundColor: '#F8FAFC',
-                  border: '1px solid var(--color-border)',
-                  fontFamily: 'monospace',
-                  fontSize: 11,
-                }}
-              >
-                s3://{bank.s3_landing_bucket}/{bank.s3_landing_prefix}
-              </div>
-
-              {bank.last_run && (
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11, color: 'var(--color-text-secondary)' }}>
-                  <span>
-                    Last Run #{bank.last_run.id} ({bank.last_run.campaign_code}): {bank.last_run.total_mailable}/{bank.last_run.total_in} mailable
-                  </span>
-                  <StatusBadge status={bank.last_run.status} />
-                </div>
-              )}
-
-              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 4 }}>
-                {canWrite && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    loading={pollingId === bank.partner_id}
-                    onClick={() => handleS3AutoRun(bank)}
-                  >
-                    <CloudDownload size={13} /> Poll S3 &amp; Auto-Run
-                  </Button>
-                )}
-                {canWrite && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => navigate(`/upload?partner_id=${bank.partner_id}`)}
-                  >
-                    <UploadCloud size={13} /> Direct Run
-                  </Button>
-                )}
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="secondary"
-                  onClick={() => navigate(`/pipeline-designer?partner_id=${bank.partner_id}`)}
-                >
-                  <GitBranch size={13} /> Edit Pipeline
-                </Button>
-                {bank.last_run && (
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => navigate(`/runs/${bank.last_run!.id}`)}
-                  >
-                    <Play size={13} /> Last Run
-                  </Button>
-                )}
-              </div>
-            </div>
-          </Card>
-        ))}
-      </div>
     </div>
   )
 }
