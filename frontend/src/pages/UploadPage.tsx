@@ -51,8 +51,13 @@ export function UploadPage() {
     runs: Array<{ id: number; partner_id: number; file_name: string; status: string; total_in: number; total_mailable: number; total_rejected: number }>
   } | null>(null)
   const [selectedIntakeId, setSelectedIntakeId] = useState(searchParams.get('intake_id') || '')
+  interface PipelineNodeSummary {
+    widget_key: string
+    enabled: boolean
+    settings_override?: Record<string, unknown>
+  }
   const [partnerPipelines, setPartnerPipelines] = useState<
-    Array<{ id: number; name: string; version: number; status: string; activeCount: number }>
+    Array<{ id: number; name: string; version: number; status: string; activeCount: number; nodes_json: PipelineNodeSummary[] }>
   >([])
   const [selectedPipelineId, setSelectedPipelineId] = useState('')
   const [layouts, setLayouts] = useState<LayoutItem[]>([])
@@ -156,7 +161,7 @@ export function UploadPage() {
         if (!cancelled) setLayoutsLoading(false)
       })
 
-    apiRequest<Array<{ id: number; name: string; version: number; status: string; nodes_json: Array<{ enabled: boolean }> }>>(
+    apiRequest<Array<{ id: number; name: string; version: number; status: string; nodes_json: PipelineNodeSummary[] }>>(
       `/api/v1/pipelines?partner_id=${partnerId}`,
     )
       .then((pipes) => {
@@ -167,9 +172,12 @@ export function UploadPage() {
           version: p.version,
           status: p.status,
           activeCount: (p.nodes_json || []).filter((n) => n.enabled).length,
+          nodes_json: p.nodes_json || [],
         }))
         setPartnerPipelines(mapped)
         setSelectedPipelineId('')
+        const pub = mapped.find((p) => p.status === 'PUBLISHED') || mapped[0]
+        if (pub) applyPipelineDefaults(pub.nodes_json)
       })
       .catch(() => {
         if (!cancelled) {
@@ -182,6 +190,47 @@ export function UploadPage() {
       cancelled = true
     }
   }, [partnerId])
+
+  function applyPipelineDefaults(nodesJson: PipelineNodeSummary[]) {
+    const byKey = new Map(nodesJson.map((n) => [n.widget_key, n]))
+    const cs = byKey.get('client_suppression')
+    if (cs) {
+      const cfg = cs.settings_override || {}
+      setSuppressExisting(cs.enabled && cfg.suppress_existing_customers !== false)
+      setSuppressPrior(cs.enabled && cfg.suppress_prior_responders !== false)
+    }
+    const ded = byKey.get('deduplication')
+    if (ded && ded.settings_override) {
+      const cfg = ded.settings_override
+      if (cfg.match_key_preset === 'strict' || cfg.match_key_preset === 'standard' || cfg.match_key_preset === 'relaxed') {
+        setMatchKeyPreset(cfg.match_key_preset)
+      }
+      if (typeof cfg.household_mode === 'boolean') {
+        setDedupeLevel(cfg.household_mode ? 'household' : 'individual')
+      }
+      if (
+        cfg.survivorship === 'most_recent_then_most_complete' ||
+        cfg.survivorship === 'most_complete' ||
+        cfg.survivorship === 'highest_propensity'
+      ) {
+        setSurvivorship(cfg.survivorship)
+      }
+    }
+    const ncoa = byKey.get('post_hygiene_audit')
+    if (ncoa?.settings_override?.ncoa_window_months != null) {
+      setNcoaWindow(String(ncoa.settings_override.ncoa_window_months))
+    }
+    const hyg = byKey.get('address_hygiene')
+    if (typeof hyg?.settings_override?.reject_missing_unit === 'boolean') {
+      setRejectMissingUnit(hyg.settings_override.reject_missing_unit)
+    }
+    const sel = byKey.get('selection')
+    if (sel?.settings_override?.max_mail_quantity != null && sel.settings_override.max_mail_quantity !== '') {
+      setMaxMailQty(String(sel.settings_override.max_mail_quantity))
+    } else {
+      setMaxMailQty('')
+    }
+  }
 
   function selectIntakeFile(picked: { id: number; campaign_code: string | null; detected_headers: string[] }) {
     setSelectedIntakeId(String(picked.id))
@@ -877,7 +926,15 @@ export function UploadPage() {
                 <Select
                   label="Partner Pipeline Flowchart"
                   value={selectedPipelineId}
-                  onChange={(e) => setSelectedPipelineId(e.target.value)}
+                  onChange={(e) => {
+                    const nextId = e.target.value
+                    setSelectedPipelineId(nextId)
+                    const chosenPipe =
+                      partnerPipelines.find((p) => String(p.id) === nextId) ||
+                      partnerPipelines.find((p) => p.status === 'PUBLISHED') ||
+                      partnerPipelines[0]
+                    if (chosenPipe) applyPipelineDefaults(chosenPipe.nodes_json)
+                  }}
                 >
                   <option value="">
                     {(() => {
@@ -898,6 +955,44 @@ export function UploadPage() {
                 Customize Flowchart
               </Button>
             </div>
+
+            {(() => {
+              const effPipe =
+                partnerPipelines.find((p) => String(p.id) === selectedPipelineId) ||
+                partnerPipelines.find((p) => p.status === 'PUBLISHED') ||
+                partnerPipelines[0]
+              if (!effPipe) return null
+              const activeNodes = effPipe.nodes_json.filter((n) => n.enabled)
+              const skippedNodes = effPipe.nodes_json.filter((n) => !n.enabled)
+              return (
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    border: '1px solid #BFDBFE',
+                    backgroundColor: '#EFF6FF',
+                    fontSize: 12,
+                    color: '#1E3A8A',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 4,
+                  }}
+                >
+                  <div>
+                    <strong>Active Flowchart ({effPipe.name} v{effPipe.version}):</strong>{' '}
+                    {activeNodes.length} enabled step(s)
+                    {skippedNodes.length > 0 && (
+                      <span style={{ color: '#92400E', marginLeft: 6 }}>
+                        · Skipped: {skippedNodes.map((s) => s.widget_key).join(', ')}
+                      </span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 11, color: '#1E40AF' }}>
+                    Pipeline defaults are synced below. Any Rule Set, Suppression, or Layout edits you make here apply <strong>temporarily to this job only</strong> (your saved Partner Pipeline remains unchanged).
+                  </div>
+                </div>
+              )
+            })()}
 
             {readyFiles.length === 0 ? (
               <div
