@@ -698,7 +698,12 @@ def execute_pipeline_for_run(
             )
             .all()
         )
-        for cw in custom_defs:
+        custom_by_key = {cw.key: cw for cw in custom_defs}
+        for node in active_pipe.nodes_json:
+            wkey = str(node.get("widget_key") or "")
+            if not node.get("enabled", True) or wkey not in custom_by_key:
+                continue
+            cw = custom_by_key[wkey]
             st_num = node_stage_map.get(cw.key, max(1, min(7, int(cw.stage_number or 7))))
             custom_by_stage.setdefault(st_num, []).append(cw)
 
