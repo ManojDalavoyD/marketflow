@@ -794,6 +794,23 @@ export function PipelineDesignerPage() {
                   style={{
                     padding: 10,
                     borderRadius: 'var(--radius-sm)',
+                    backgroundColor: '#F0F9FF',
+                    border: '1px solid #BAE6FD',
+                    fontSize: 12,
+                    color: '#0C4A6E',
+                    lineHeight: 1.45,
+                  }}
+                >
+                  <div style={{ fontWeight: 700, fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.4, marginBottom: 4 }}>
+                    What This Widget Does
+                  </div>
+                  <div>{selectedDef.description || 'Configures this pipeline step for the selected partner.'}</div>
+                </div>
+
+                <div
+                  style={{
+                    padding: 10,
+                    borderRadius: 'var(--radius-sm)',
                     backgroundColor: 'var(--color-bg)',
                     border: '1px solid var(--color-border)',
                     fontSize: 11,

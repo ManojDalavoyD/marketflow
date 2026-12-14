@@ -976,6 +976,60 @@ def execute_pipeline_for_run(
             return _pause_for_review(db, run, "postal_ncoa", actor, df=df)
         _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "postal_ncoa", df)
 
+    # Universe Assembly: Merge LBG CRM clients who do NOT hold the current campaign product
+    if resumed_order < 5 and _widget_on("universe_assembly"):
+        w_ua = enabled_widgets.get("universe_assembly", {})
+        if bool(w_ua.get("include_non_product_clients", False)):
+            from app.models.suppression import CrmCustomerFeed, SuppressionListTypeEnum
+
+            max_append = max(0, int(w_ua.get("max_crm_append") or 100))
+            if max_append > 0:
+                crm_candidates = (
+                    db.query(CrmCustomerFeed)
+                    .filter(
+                        CrmCustomerFeed.list_type == SuppressionListTypeEnum.EXISTING_CUSTOMER,
+                        CrmCustomerFeed.product_code.is_not(None),
+                        CrmCustomerFeed.product_code != run.product_code,
+                    )
+                    .limit(max_append)
+                    .all()
+                )
+                existing_keys = {
+                    f"{str(r.get('std_last_name') or '').upper()}|{str(r.get('std_first_name') or '').upper()}|{str(r.get('std_address_line_1') or '').upper()}|{str(r.get('zip5') or '')}"
+                    for r in df.select(["std_last_name", "std_first_name", "std_address_line_1", "zip5"]).iter_rows(named=True)
+                }
+                next_row_id = (int(df["source_row_id"].max()) if df.height > 0 else 0) + 1
+                append_rows: list[dict[str, Any]] = []
+                for cm in crm_candidates:
+                    mk = f"{cm.std_last_name}|{cm.std_first_name}|{cm.std_address_line_1}|{cm.zip5}"
+                    if mk in existing_keys:
+                        continue
+                    existing_keys.add(mk)
+                    append_rows.append(
+                        {
+                            "source_row_id": next_row_id,
+                            "external_customer_id": f"CRM-{cm.id}",
+                            "first_name": cm.std_first_name,
+                            "last_name": cm.std_last_name,
+                            "address_line_1": cm.std_address_line_1,
+                            "std_first_name": cm.std_first_name,
+                            "std_last_name": cm.std_last_name,
+                            "std_address_line_1": cm.std_address_line_1,
+                            "std_city": "",
+                            "std_state": "",
+                            "zip5": cm.zip5,
+                            "zip4": None,
+                            "dpv_status": "confirmed",
+                            "ncoa_updated": False,
+                            "_effective_age": 40,
+                            "_status": "ACTIVE",
+                            "_reason_code": None,
+                        }
+                    )
+                    next_row_id += 1
+                if append_rows:
+                    df = pl.concat([df, pl.DataFrame(append_rows)], how="diagonal_relaxed")
+
     # Step 5: Deduplication
     if resumed_order < 5:
         in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
