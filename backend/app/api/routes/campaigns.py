@@ -37,6 +37,7 @@ def _build_campaign_response(db: Session, camp: Campaign) -> CampaignResponse:
         partner_id=camp.partner_id,
         product_code=camp.product_code,
         offer_code=camp.offer_code or f"OFR_{camp.product_code[:6]}_{camp.campaign_code}"[:64],
+        spoken_key=camp.spoken_key or f"SPK_{camp.campaign_code}"[:64],
         start_date=camp.start_date,
         end_date=camp.end_date,
         target_mail_volume=camp.target_mail_volume,
@@ -88,12 +89,18 @@ def create_campaign(
         if payload.offer_code and payload.offer_code.strip()
         else f"OFR_{prod[:6]}_{code}"[:64]
     )
+    auto_spoken = (
+        payload.spoken_key.upper().strip()
+        if payload.spoken_key and payload.spoken_key.strip()
+        else f"SPK_{code}"[:64]
+    )
     camp = Campaign(
         campaign_code=code,
         name=payload.name.strip(),
         partner_id=payload.partner_id,
         product_code=prod,
         offer_code=auto_offer,
+        spoken_key=auto_spoken,
         start_date=payload.start_date,
         end_date=payload.end_date,
         target_mail_volume=payload.target_mail_volume,
@@ -191,6 +198,8 @@ def export_campaign_mail_pool(
                 "propensity_score": r.propensity_score,
                 "decile": r.decile,
                 "key_code": r.key_code or "",
+                "offer_code": r.offer_code or camp.offer_code or "",
+                "spoken_key": r.spoken_key or camp.spoken_key or "",
             }
         )
     csv_bytes = (
@@ -204,3 +213,38 @@ def export_campaign_mail_pool(
         media_type="text/csv",
         headers={"Content-Disposition": f'attachment; filename="{camp.campaign_code}_mail_pool.csv"'},
     )
+
+
+@router.get("/lookup-spoken-key")
+def lookup_by_spoken_key(
+    spoken_key: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST, RoleEnum.READ_ONLY)
+    ),
+) -> dict[str, object]:
+    """Look up campaign, job, and onboarded customer(s) by exact or campaign-level spoken_key."""
+    sk = spoken_key.strip().upper()
+    q = db.query(CampaignMailedPool).filter(CampaignMailedPool.spoken_key.ilike(f"{sk}%"))
+    accessible = get_accessible_partner_ids(current_user)
+    if accessible is not None:
+        q = q.filter(CampaignMailedPool.partner_id.in_(accessible))
+    matches = q.order_by(CampaignMailedPool.id.desc()).limit(50).all()
+    return {
+        "query": sk,
+        "count": len(matches),
+        "matches": [
+            {
+                "campaign_id": m.campaign_id,
+                "run_id": m.run_id,
+                "partner_id": m.partner_id,
+                "external_customer_id": m.external_customer_id,
+                "offer_code": m.offer_code,
+                "spoken_key": m.spoken_key,
+                "city": m.std_city,
+                "state": m.std_state,
+                "zip5": m.zip5,
+            }
+            for m in matches
+        ],
+    }

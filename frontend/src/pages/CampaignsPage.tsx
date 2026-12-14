@@ -18,6 +18,7 @@ interface CampaignItem {
   partner_id: number | null
   product_code: string
   offer_code: string | null
+  spoken_key: string | null
   start_date: string | null
   end_date: string | null
   target_mail_volume: number | null
@@ -230,9 +231,11 @@ export function CampaignsPage() {
                         {c.campaign_code}
                       </div>
                       <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>{c.name}</div>
-                      {c.offer_code && (
+                      {(c.offer_code || c.spoken_key) && (
                         <div style={{ fontSize: 11, fontFamily: 'monospace', color: '#0F766E', marginTop: 2 }}>
-                          Offer: {c.offer_code}
+                          {c.offer_code ? `Offer: ${c.offer_code}` : ''}
+                          {c.offer_code && c.spoken_key ? ' · ' : ''}
+                          {c.spoken_key ? `Spoken: ${c.spoken_key}` : ''}
                         </div>
                       )}
                     </td>
