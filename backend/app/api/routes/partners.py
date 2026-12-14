@@ -140,6 +140,9 @@ def create_partner_layout(
     )
     db.add(layout)
     db.flush()
+    from app.services.widget_service import recheck_incomplete_intakes_for_partner
+
+    recheck_incomplete_intakes_for_partner(db, partner_id)
     log_audit_event(
         db,
         actor=current_user,
