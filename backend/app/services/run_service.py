@@ -1013,10 +1013,27 @@ def execute_pipeline_for_run(
             return _pause_for_review(db, run, "deduplication", actor, df=df)
         _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "deduplication", df)
 
-    # Step 6: Suppression & State/Product Exclusions
+    # Step 6: Member Match / Prospect-Member Split + Suppression & State/Product Exclusions
     if resumed_order < 6:
         in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
         w_client_supp = enabled_widgets.get("client_suppression", {})
+        if (
+            "suppression_stop_pct" in w_client_supp
+            and w_client_supp["suppression_stop_pct"] is not None
+            and not any(getattr(t, "step_name", None) == "suppression" for t in tolerances)
+        ):
+            from types import SimpleNamespace
+
+            stop_supp = float(w_client_supp["suppression_stop_pct"])
+            tolerances = list(tolerances) + [
+                SimpleNamespace(
+                    step_name="suppression",
+                    metric_name="rejected_pct",
+                    warn_pct=max(0.0, stop_supp * 0.7),
+                    stop_pct=stop_supp,
+                )
+            ]
+
         eff_existing = (
             run.suppress_existing_customers
             and _widget_on("client_suppression")
@@ -1027,6 +1044,68 @@ def execute_pipeline_for_run(
             and _widget_on("client_suppression")
             and bool(w_client_supp.get("suppress_prior_responders", True))
         )
+        # Stage 4: Member Match & Prospect/Member Split against LBG CRM (crm_customer_feed)
+        split_strategy = str(
+            enabled_widgets.get("prospect_member_split", {}).get("split_strategy") or "SUPPRESS_MEMBERS_BY_PRODUCT"
+        ).upper()
+        extra_member_keys: set[str] = set()
+        if _widget_on("member_match"):
+            from app.models.suppression import CrmCustomerFeed, SuppressionListTypeEnum
+
+            mm_mode = str(enabled_widgets.get("member_match", {}).get("match_mode") or "NAME_ADDR_ZIP5").upper()
+            crm_members = (
+                db.query(CrmCustomerFeed)
+                .filter(CrmCustomerFeed.list_type == SuppressionListTypeEnum.EXISTING_CUSTOMER)
+                .all()
+            )
+            member_keys: set[str] = set()
+            for cm in crm_members:
+                if split_strategy == "SUPPRESS_MEMBERS_BY_PRODUCT" and cm.product_code and cm.product_code != run.product_code:
+                    continue
+                if mm_mode == "NAME_ONLY_ZIP5":
+                    member_keys.add(f"{cm.std_last_name}|{cm.std_first_name}|{cm.zip5}")
+                elif mm_mode == "ADDR_ZIP5":
+                    member_keys.add(f"{cm.std_address_line_1}|{cm.zip5}")
+                else:
+                    member_keys.add(f"{cm.std_last_name}|{cm.std_first_name}|{cm.std_address_line_1}|{cm.zip5}")
+
+            if mm_mode == "NAME_ONLY_ZIP5":
+                df = df.with_columns(
+                    pl.concat_str([pl.col("std_last_name"), pl.col("std_first_name"), pl.col("zip5")], separator="|")
+                    .is_in(list(member_keys))
+                    .alias("is_existing_member")
+                )
+            elif mm_mode == "ADDR_ZIP5":
+                df = df.with_columns(
+                    pl.concat_str([pl.col("std_address_line_1"), pl.col("zip5")], separator="|")
+                    .is_in(list(member_keys))
+                    .alias("is_existing_member")
+                )
+            else:
+                df = df.with_columns(
+                    pl.concat_str(
+                        [pl.col("std_last_name"), pl.col("std_first_name"), pl.col("std_address_line_1"), pl.col("zip5")],
+                        separator="|",
+                    )
+                    .is_in(list(member_keys))
+                    .alias("is_existing_member")
+                )
+            if _widget_on("prospect_member_split"):
+                df = df.with_columns(
+                    pl.when(pl.col("is_existing_member"))
+                    .then(pl.lit("MEMBER"))
+                    .otherwise(pl.lit("PROSPECT"))
+                    .alias("customer_stream")
+                )
+                if split_strategy == "KEEP_BOTH_STREAMS":
+                    eff_existing = False
+                elif split_strategy == "PROSPECTS_ONLY":
+                    eff_existing = True
+                    for row in df.filter(pl.col("is_existing_member")).select(
+                        ["std_last_name", "std_first_name", "std_address_line_1", "zip5"]
+                    ).iter_rows():
+                        extra_member_keys.add(f"{row[0]}|{row[1]}|{row[2]}|{row[3]}")
+
         supp_map = _load_active_suppression_map(
             db,
             product_code=run.product_code,
@@ -1035,6 +1114,8 @@ def execute_pipeline_for_run(
             job_suppression_list_id=run.job_suppression_list_id,
             job_suppression_list_ids=run.job_suppression_list_ids,
         )
+        for mk in extra_member_keys:
+            supp_map.setdefault(mk, "SUPP_EXISTING_CUSTOMER")
         if not _widget_on("global_drops"):
             supp_map = {k: v for k, v in supp_map.items() if v not in ("SUPP_DO_NOT_MAIL", "SUPP_DECEASED")}
         else:
