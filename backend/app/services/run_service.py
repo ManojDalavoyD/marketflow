@@ -811,10 +811,36 @@ def execute_pipeline_for_run(
         if _widget_on("client_rules"):
             val_cfg = dict(cfg.get("validation", {}))
             w_val = enabled_widgets.get("client_rules", {})
-            if "min_age" in w_val and w_val["min_age"] is not None:
-                val_cfg.setdefault("min_age", int(w_val["min_age"]))
-            if "max_age" in w_val and w_val["max_age"] is not None:
-                val_cfg.setdefault("max_age", int(w_val["max_age"]))
+            for int_key in ("min_age", "max_age"):
+                if int_key in w_val and w_val[int_key] is not None:
+                    val_cfg.setdefault(int_key, int(w_val[int_key]))
+            for bool_key in (
+                "reject_missing_required",
+                "reject_junk_values",
+                "validate_zip_format",
+                "validate_us_state",
+                "reject_future_dob",
+            ):
+                if bool_key in w_val and w_val[bool_key] is not None:
+                    val_cfg.setdefault(bool_key, bool(w_val[bool_key]))
+            if "junk_tokens" in w_val and isinstance(w_val["junk_tokens"], list):
+                val_cfg.setdefault("junk_tokens", w_val["junk_tokens"])
+            if (
+                "validation_stop_pct" in w_val
+                and w_val["validation_stop_pct"] is not None
+                and not any(getattr(t, "step_name", None) == "validation" for t in tolerances)
+            ):
+                from types import SimpleNamespace
+
+                stop_val = float(w_val["validation_stop_pct"])
+                tolerances = list(tolerances) + [
+                    SimpleNamespace(
+                        step_name="validation",
+                        metric_name="rejected_pct",
+                        warn_pct=max(0.0, stop_val * 0.7),
+                        stop_pct=stop_val,
+                    )
+                ]
             df, val_reasons = step_validate(df, val_cfg)
         else:
             val_reasons = {}
