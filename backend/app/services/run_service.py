@@ -350,24 +350,26 @@ def _persist_outputs_and_lineage(
     storage: StorageBackend,
 ) -> None:
     settings = get_settings()
-    mail_df = df.filter(pl.col("final_status") == "MAILABLE").select(
-        [
-            "source_row_id",
-            "external_customer_id",
-            "std_first_name",
-            "std_last_name",
-            "std_address_line_1",
-            "std_city",
-            "std_state",
-            "zip5",
-            "zip4",
-            "dpv_status",
-            "ncoa_updated",
-            "propensity_score",
-            "decile",
-            "key_code",
-        ]
-    )
+    mail_cols = [
+        "source_row_id",
+        "external_customer_id",
+        "std_first_name",
+        "std_last_name",
+        "std_address_line_1",
+        "std_city",
+        "std_state",
+        "zip5",
+        "zip4",
+        "dpv_status",
+        "ncoa_updated",
+        "propensity_score",
+        "decile",
+        "key_code",
+    ]
+    for extra_col in ("offer_code", "spoken_key"):
+        if extra_col in df.columns:
+            mail_cols.append(extra_col)
+    mail_df = df.filter(pl.col("final_status") == "MAILABLE").select(mail_cols)
     rejects_df = (
         df.filter(pl.col("final_status") != "MAILABLE")
         .with_columns((pl.col("source_row_id") + 1).alias("csv_line"))
@@ -1245,6 +1247,11 @@ def execute_pipeline_for_run(
     df, sel_reasons = step_score_and_select(
         df, sel_cfg, run.campaign_code, partner.code
     )
+    camp_offer = (
+        (campaign.offer_code or f"OFR_{campaign.product_code[:6]}_{campaign.campaign_code}"[:64])
+        if campaign is not None
+        else f"OFR_{run.product_code[:6]}_{run.campaign_code.upper().strip()}"[:64]
+    )
     if _widget_on("media_link"):
         ml_cfg = enabled_widgets.get("media_link", {})
         link = (
@@ -1256,13 +1263,15 @@ def execute_pipeline_for_run(
             .first()
         )
         m_code = link.media_code if link else str(ml_cfg.get("campaign_code") or run.campaign_code)
-        o_code = link.offer_code if link else str(ml_cfg.get("offer_code") or "OFFER_STD")
+        o_code = camp_offer if campaign is not None else (link.offer_code if link else str(ml_cfg.get("offer_code") or camp_offer))
         df = df.with_columns(
             [
                 pl.lit(m_code).alias("media_code"),
                 pl.lit(o_code).alias("offer_code"),
             ]
         )
+    else:
+        df = df.with_columns(pl.lit(camp_offer).alias("offer_code"))
 
     if _widget_on("sd_file_build"):
         sd_cfg = enabled_widgets.get("sd_file_build", {})
@@ -1277,7 +1286,7 @@ def execute_pipeline_for_run(
         sk_cfg = enabled_widgets.get("spoken_key", {})
         prefix = str(sk_cfg.get("key_prefix") or "MF").upper()
         pad = int(sk_cfg.get("zero_pad") or 6)
-        df = df.with_columns(
+        sk_expr = (
             pl.when(pl.col("final_status") == "MAILABLE")
             .then(
                 pl.format(
@@ -1286,7 +1295,10 @@ def execute_pipeline_for_run(
                 )
             )
             .otherwise(pl.lit(None, dtype=pl.Utf8))
-            .alias("tracking_key")
+        )
+        df = df.with_columns(
+            sk_expr.alias("tracking_key"),
+            sk_expr.alias("spoken_key"),
         )
 
     # Execute Stage-7 custom PYTHON or SQL widgets enabled in this partner's flowchart

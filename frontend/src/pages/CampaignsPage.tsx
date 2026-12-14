@@ -17,6 +17,7 @@ interface CampaignItem {
   name: string
   partner_id: number | null
   product_code: string
+  offer_code: string | null
   start_date: string | null
   end_date: string | null
   target_mail_volume: number | null
@@ -229,6 +230,11 @@ export function CampaignsPage() {
                         {c.campaign_code}
                       </div>
                       <div style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>{c.name}</div>
+                      {c.offer_code && (
+                        <div style={{ fontSize: 11, fontFamily: 'monospace', color: '#0F766E', marginTop: 2 }}>
+                          Offer: {c.offer_code}
+                        </div>
+                      )}
                     </td>
                     <td>{c.product_code}</td>
                     <td>{c.run_count} jobs</td>

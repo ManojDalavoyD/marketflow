@@ -36,6 +36,7 @@ def _build_campaign_response(db: Session, camp: Campaign) -> CampaignResponse:
         name=camp.name,
         partner_id=camp.partner_id,
         product_code=camp.product_code,
+        offer_code=camp.offer_code or f"OFR_{camp.product_code[:6]}_{camp.campaign_code}"[:64],
         start_date=camp.start_date,
         end_date=camp.end_date,
         target_mail_volume=camp.target_mail_volume,
@@ -81,11 +82,18 @@ def create_campaign(
             detail=f"Campaign '{code}' already exists",
         )
     allowed = sorted({s.upper().strip() for s in payload.allowed_states if len(s.strip()) == 2})
+    prod = payload.product_code.upper().strip()
+    auto_offer = (
+        payload.offer_code.upper().strip()
+        if payload.offer_code and payload.offer_code.strip()
+        else f"OFR_{prod[:6]}_{code}"[:64]
+    )
     camp = Campaign(
         campaign_code=code,
         name=payload.name.strip(),
         partner_id=payload.partner_id,
-        product_code=payload.product_code.upper().strip(),
+        product_code=prod,
+        offer_code=auto_offer,
         start_date=payload.start_date,
         end_date=payload.end_date,
         target_mail_volume=payload.target_mail_volume,
