@@ -31,11 +31,34 @@ class NotificationBackend(Protocol):
 class DefaultNotificationBackend:
     """SMTP (MailHog locally) or AWS SES (Free Tier in AWS) + optional Teams webhook."""
 
-    def send_email(self, to_email: str, subject: str, body: str, html_body: str | None = None) -> bool:
+    def send_email(
+        self,
+        to_email: str,
+        subject: str,
+        body: str,
+        html_body: str | None = None,
+        attachments: list[tuple[str, bytes]] | None = None,
+    ) -> bool:
         settings = get_settings()
         if settings.notification_backend.lower() == "ses":
             try:
                 ses = boto3.client("ses", region_name=settings.ses_region)
+                if attachments:
+                    raw_msg = EmailMessage()
+                    raw_msg["Subject"] = subject
+                    raw_msg["From"] = settings.smtp_from
+                    raw_msg["To"] = to_email
+                    raw_msg.set_content(body)
+                    if html_body:
+                        raw_msg.add_alternative(html_body, subtype="html")
+                    for fname, data in attachments:
+                        raw_msg.add_attachment(data, maintype="application", subtype="pdf", filename=fname)
+                    ses.send_raw_email(
+                        Source=settings.smtp_from,
+                        Destinations=[to_email],
+                        RawMessage={"Data": raw_msg.as_bytes()},
+                    )
+                    return True
                 msg_body: dict[str, Any] = {"Text": {"Data": body, "Charset": "UTF-8"}}
                 if html_body:
                     msg_body["Html"] = {"Data": html_body, "Charset": "UTF-8"}
@@ -59,6 +82,8 @@ class DefaultNotificationBackend:
         msg.set_content(body)
         if html_body:
             msg.add_alternative(html_body, subtype="html")
+        for fname, data in attachments or []:
+            msg.add_attachment(data, maintype="application", subtype="pdf", filename=fname)
         try:
             with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=5) as server:
                 server.send_message(msg)
@@ -91,9 +116,10 @@ def _dispatch_email(
     subject: str,
     text_body: str,
     html_body: str | None = None,
+    attachments: list[tuple[str, bytes]] | None = None,
 ) -> bool:
-    if html_body and isinstance(notifier, DefaultNotificationBackend):
-        return notifier.send_email(recipient, subject, text_body, html_body=html_body)
+    if (html_body or attachments) and isinstance(notifier, DefaultNotificationBackend):
+        return notifier.send_email(recipient, subject, text_body, html_body=html_body, attachments=attachments)
     return notifier.send_email(recipient, subject, text_body)
 
 
@@ -158,6 +184,8 @@ def notify_dbm_and_partner(
     total_rejected: int,
     stage_breakdown: list[dict[str, Any]],
     ai_summary: dict[str, Any] | None = None,
+    seed_decoy_qa: dict[str, Any] | None = None,
+    seed_decoy_pdf: bytes | None = None,
     stop_reason: str | None = None,
     backend: NotificationBackend | None = None,
 ) -> bool:
@@ -233,6 +261,28 @@ def notify_dbm_and_partner(
             f"</div>"
         )
 
+    qa_html = ""
+    if seed_decoy_qa:
+        lines.extend(
+            [
+                "",
+                "Seed & Decoy QA Quality Comparison (Acxiom & Pipeline Audit):",
+                f"  - Mailable Ratio: {seed_decoy_qa.get('mailable_pct', 0)}% | Drop Ratio: {seed_decoy_qa.get('drop_pct', 0)}%",
+                f"  - Seed/Decoy Evaluated: {seed_decoy_qa.get('seed_count', 0)} (Pass Rate: {seed_decoy_qa.get('seed_pass_rate_pct', 100.0)}%)",
+                f"  - Acxiom Hygiene Accuracy: {seed_decoy_qa.get('hygiene_accuracy_pct', 100.0)}% | Grade: {seed_decoy_qa.get('quality_grade', 'EXCELLENT')}",
+            ]
+        )
+        qa_html = (
+            f"<div style='margin-top:14px;padding:12px 14px;background:#EFF6FF;border:1px solid #BFDBFE;border-radius:8px;font-size:13px;'>"
+            f"<strong>Seed &amp; Decoy QA Quality Report (Acxiom Comparison):</strong> "
+            f"Mailable <strong>{seed_decoy_qa.get('mailable_pct', 0)}%</strong> · "
+            f"Filtered <strong>{seed_decoy_qa.get('drop_pct', 0)}%</strong> · "
+            f"Seed Pass Rate <strong>{seed_decoy_qa.get('seed_pass_rate_pct', 100.0)}%</strong> "
+            f"({seed_decoy_qa.get('seed_count', 0)} seeds) · "
+            f"Grade: <strong>{html.escape(str(seed_decoy_qa.get('quality_grade', 'EXCELLENT')))}</strong>"
+            f"</div>"
+        )
+
     alert_html = ""
     if stop_reason:
         alert_html = (
@@ -272,6 +322,7 @@ def notify_dbm_and_partner(
         </tbody>
       </table>
       {ai_html}
+      {qa_html}
     """
 
     html_body = _wrap_html_email(
@@ -280,9 +331,10 @@ def notify_dbm_and_partner(
         content_html,
     )
     body = "\n".join(lines)
+    attachments = [(f"seed_decoy_qa_job_{run_id}.pdf", seed_decoy_pdf)] if seed_decoy_pdf else None
     any_sent = False
     for recipient in {e for e in (partner_email, dbm_email) if e}:
-        if _dispatch_email(notifier, recipient, subject, body, html_body):
+        if _dispatch_email(notifier, recipient, subject, body, html_body, attachments=attachments):
             any_sent = True
     notifier.send_teams(subject, body)
     return any_sent

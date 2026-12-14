@@ -592,6 +592,35 @@ def download_run_certificate(
     )
 
 
+@router.get("/{run_id}/download/seed-decoy-qa.pdf")
+def download_seed_decoy_qa_pdf(
+    run_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(
+        require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST, RoleEnum.READ_ONLY)
+    ),
+) -> Response:
+    """Download the Seed & Decoy QA Quality Comparison PDF (available only if enabled in pipeline)."""
+    run = db.query(Run).filter(Run.id == run_id).first()
+    if run is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
+    check_partner_access(current_user, run.partner_id)
+
+    store = get_storage_backend()
+    settings = get_settings()
+    key = f"runs/run_{run.id}/seed_decoy_qa_report.pdf"
+    if not store.exists(settings.s3_bucket_outputs, key):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Seed & Decoy QA PDF was not generated for this job (widget disabled in pipeline).",
+        )
+    return Response(
+        content=store.get_bytes(settings.s3_bucket_outputs, key),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="seed_decoy_qa_job_{run.id}.pdf"'},
+    )
+
+
 @router.get("/{run_id}/download/mid-layer-report")
 def download_mid_layer_report(
     run_id: int,
