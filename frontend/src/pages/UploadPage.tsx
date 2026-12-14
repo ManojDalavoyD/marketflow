@@ -38,10 +38,10 @@ export function UploadPage() {
   const [partners, setPartners] = useState<PartnerItem[]>([])
   const [partnerId, setPartnerId] = useState(searchParams.get('partner_id') || '')
   const [readyFiles, setReadyFiles] = useState<
-    Array<{ id: number; partner_id: number; file_name: string; campaign_code: string | null; row_count_preview: number; column_count: number; detected_headers: string[] }>
+    Array<{ id: number; partner_id: number; file_name: string; configured_name?: string | null; expires_at?: string | null; campaign_code: string | null; row_count_preview: number; column_count: number; detected_headers: string[] }>
   >([])
   const [allReadyFiles, setAllReadyFiles] = useState<
-    Array<{ id: number; partner_id: number; file_name: string; campaign_code: string | null; row_count_preview: number; column_count: number; detected_headers: string[] }>
+    Array<{ id: number; partner_id: number; file_name: string; configured_name?: string | null; expires_at?: string | null; campaign_code: string | null; row_count_preview: number; column_count: number; detected_headers: string[] }>
   >([])
   const [runMode, setRunMode] = useState<'single' | 'batch'>('single')
   const [batchSelectedIds, setBatchSelectedIds] = useState<number[]>([])
@@ -594,8 +594,9 @@ export function UploadPage() {
               >
                 {readyFiles.map((rf) => (
                   <option key={rf.id} value={rf.id}>
-                    #{rf.id} — {rf.file_name} ({rf.row_count_preview.toLocaleString()} rows, {rf.column_count} cols
-                    {rf.campaign_code ? `, ${rf.campaign_code}` : ''})
+                    #{rf.id} — {rf.configured_name || rf.file_name} ({rf.row_count_preview.toLocaleString()} rows, {rf.column_count} cols
+                    {rf.campaign_code ? `, ${rf.campaign_code}` : ''}
+                    {rf.expires_at ? `, exp ${new Date(rf.expires_at).toLocaleString()}` : ''})
                   </option>
                 ))}
               </Select>

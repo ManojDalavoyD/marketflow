@@ -108,6 +108,9 @@ class IntakeCheckResponse(BaseModel):
     partner_id: int
     campaign_code: str | None = None
     file_name: str
+    configured_name: str | None = None
+    expires_at: datetime | None = None
+    is_configured_ready: bool = True
     file_size_bytes: int
     encoding: str
     delimiter: str
@@ -120,6 +123,13 @@ class IntakeCheckResponse(BaseModel):
     message: str
     checks_json: list[dict[str, Any]]
     created_at: datetime
+
+
+class IntakeConfigureRequest(BaseModel):
+    configured_name: str = Field(min_length=1, max_length=128)
+    valid_hours: int | None = Field(default=None, ge=1, le=2160)
+    campaign_code: str | None = None
+    is_configured_ready: bool = True
 
 
 class WidgetCodeValidateRequest(BaseModel):

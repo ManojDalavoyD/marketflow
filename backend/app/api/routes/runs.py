@@ -1,7 +1,7 @@
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date
+from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Response, UploadFile, status
 from sqlalchemy import func
@@ -257,6 +257,18 @@ def run_from_staged_intake(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Staged intake file not found for this partner")
     if intake.status != IntakeCheckStatusEnum.READY_FOR_INTAKE or not intake.staged_storage_key:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Intake file is not ready for execution")
+    if not getattr(intake, "is_configured_ready", True):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Intake file is marked Incomplete / Not Ready. Configure its name and time limit in File Intake first.",
+        )
+    if intake.expires_at is not None:
+        exp = intake.expires_at if intake.expires_at.tzinfo else intake.expires_at.replace(tzinfo=timezone.utc)
+        if exp <= datetime.now(timezone.utc):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Intake file time limit has expired. Extend its time limit in File Intake before running.",
+            )
 
     settings = get_settings()
     store = get_storage_backend()
@@ -406,6 +418,18 @@ def run_parallel_batch_from_intake(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"Intake file #{intake.id} ({intake.file_name}) is not ready",
             )
+        if not getattr(intake, "is_configured_ready", True):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Intake file #{intake.id} ({intake.file_name}) is Incomplete / Not Ready",
+            )
+        if intake.expires_at is not None:
+            exp = intake.expires_at if intake.expires_at.tzinfo else intake.expires_at.replace(tzinfo=timezone.utc)
+            if exp <= datetime.now(timezone.utc):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Intake file #{intake.id} ({intake.file_name}) has expired",
+                )
         raw_bytes = store.get_bytes(settings.s3_bucket_landing, intake.staged_storage_key)
         ext = intake.file_name.rsplit(".", 1)[-1].lower() if "." in intake.file_name else "csv"
         run = create_run_from_bytes(
