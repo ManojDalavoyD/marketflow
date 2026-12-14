@@ -29,6 +29,9 @@ interface IntakeCheckResult {
   partner_id: number
   campaign_code: string | null
   file_name: string
+  configured_name: string | null
+  expires_at: string | null
+  is_configured_ready: boolean
   file_size_bytes: number
   encoding: string
   delimiter: string
@@ -58,10 +61,20 @@ export function IntakePage() {
   const [campaigns, setCampaigns] = useState<CampaignOption[]>([])
   const [partnerId, setPartnerId] = useState('')
   const [campaignCode, setCampaignCode] = useState('')
+  const [configuredName, setConfiguredName] = useState('')
+  const [validHours, setValidHours] = useState('48')
+  const [markReadyOnUpload, setMarkReadyOnUpload] = useState(false)
   const [file, setFile] = useState<File | null>(null)
   const [checking, setChecking] = useState(false)
   const [result, setResult] = useState<IntakeCheckResult | null>(null)
   const [recent, setRecent] = useState<IntakeCheckResult[]>([])
+
+  // Inline Configure & Readiness editor for staged files
+  const [editingId, setEditingId] = useState<number | null>(null)
+  const [editConfigName, setEditConfigName] = useState('')
+  const [editValidHours, setEditValidHours] = useState('48')
+  const [editCampaignCode, setEditCampaignCode] = useState('')
+  const [savingConfig, setSavingConfig] = useState(false)
 
   // Partner Layout & AI Auto-Map state (moved here from New Job so mapping happens at Intake)
   const [layouts, setLayouts] = useState<LayoutItem[]>([])
@@ -147,6 +160,42 @@ export function IntakePage() {
     }
   }
 
+  async function handleSaveIntakeConfig(checkId: number, markReady: boolean) {
+    if (markReady && !editConfigName.trim()) {
+      notify('error', 'Enter a Configured File Name before marking Ready')
+      return
+    }
+    setSavingConfig(true)
+    try {
+      const updated = await apiRequest<IntakeCheckResult>(`/api/v1/intake/checks/${checkId}/configure`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          configured_name: editConfigName.trim() || `Intake #${checkId}`,
+          valid_hours: editValidHours ? Number(editValidHours) : null,
+          campaign_code: editCampaignCode || null,
+          is_configured_ready: markReady,
+        }),
+      })
+      setRecent((prev) => prev.map((r) => (r.id === checkId ? updated : r)))
+      if (result && result.id === checkId) setResult(updated)
+      setEditingId(null)
+      notify('success', markReady ? 'Saved & marked Ready for New Job' : 'Saved as Incomplete (Not Ready)')
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Failed to save intake config')
+    } finally {
+      setSavingConfig(false)
+    }
+  }
+
+  function formatExpiry(expiresAt: string | null): { label: string; expired: boolean } {
+    if (!expiresAt) return { label: 'No Time Limit', expired: false }
+    const ms = new Date(expiresAt).getTime() - Date.now()
+    if (ms <= 0) return { label: 'EXPIRED', expired: true }
+    const hrs = Math.ceil(ms / 3600000)
+    if (hrs >= 48) return { label: `Expires in ${Math.round(hrs / 24)}d`, expired: false }
+    return { label: `Expires in ${hrs}h`, expired: false }
+  }
+
   function loadHistory() {
     apiRequest<IntakeCheckResult[]>('/api/v1/intake/checks?limit=30')
       .then(setRecent)
@@ -192,6 +241,9 @@ export function IntakePage() {
       const fd = new FormData()
       fd.append('partner_id', partnerId)
       if (campaignCode) fd.append('campaign_code', campaignCode)
+      if (configuredName.trim()) fd.append('configured_name', configuredName.trim())
+      if (validHours) fd.append('valid_hours', validHours)
+      fd.append('mark_ready', String(Boolean(markReadyOnUpload && configuredName.trim())))
       fd.append('file', file)
       const res = await apiRequest<IntakeCheckResult>('/api/v1/intake/check', {
         method: 'POST',
@@ -269,6 +321,31 @@ export function IntakePage() {
 
             <FileDropzone file={file} onFileSelect={setFile} />
 
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <Input
+                label="Configured File Name (required for Ready)"
+                placeholder="e.g. JPMorgan Q4 Wave 3"
+                value={configuredName}
+                onChange={(e) => setConfiguredName(e.target.value)}
+              />
+              <Select label="Time Limit to Use in Job" value={validHours} onChange={(e) => setValidHours(e.target.value)}>
+                <option value="24">24 Hours</option>
+                <option value="48">48 Hours (2 Days)</option>
+                <option value="72">72 Hours (3 Days)</option>
+                <option value="168">7 Days (168 Hours)</option>
+                <option value="">No Expiry Limit</option>
+              </Select>
+            </div>
+
+            <label style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={markReadyOnUpload}
+                onChange={(e) => setMarkReadyOnUpload(e.target.checked)}
+              />
+              Mark <strong>Ready</strong> immediately after validation (leave unchecked to stage as <strong>Incomplete</strong> &amp; configure layout first)
+            </label>
+
             <Button type="submit" loading={checking}>
               <FileCheck2 size={15} /> Validate &amp; Stage for Intake
             </Button>
@@ -312,14 +389,27 @@ export function IntakePage() {
                     </div>
                   </div>
                 </div>
-                {result.status === 'READY_FOR_INTAKE' && (
+                {result.status === 'READY_FOR_INTAKE' && result.is_configured_ready && !formatExpiry(result.expires_at).expired ? (
                   <Button
                     type="button"
                     onClick={() => navigate(`/upload?partner_id=${result.partner_id}&intake_id=${result.id}`)}
                   >
                     Create Job <ArrowRight size={14} />
                   </Button>
-                )}
+                ) : result.status === 'READY_FOR_INTAKE' ? (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => {
+                      setEditingId(result.id)
+                      setEditConfigName(result.configured_name || result.file_name.replace(/\.[^.]+$/, ''))
+                      setEditValidHours('48')
+                      setEditCampaignCode(result.campaign_code || '')
+                    }}
+                  >
+                    Configure &amp; Mark Ready
+                  </Button>
+                ) : null}
               </div>
 
               <div className="mf-table-wrap">
@@ -489,38 +579,123 @@ export function IntakePage() {
         </div>
       </Card>
 
-      <Card title="Staged & Checked Files">
+      <Card title="Staged &amp; Checked Files">
+        {editingId !== null && (
+          <div
+            style={{
+              marginBottom: 16,
+              padding: 14,
+              borderRadius: 8,
+              border: '1px solid #BFDBFE',
+              backgroundColor: '#EFF6FF',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <strong style={{ fontSize: 13 }}>Configure Staged File #{editingId}</strong>
+              <button
+                type="button"
+                onClick={() => setEditingId(null)}
+                style={{ border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 12, color: '#475569' }}
+              >
+                Cancel
+              </button>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 10 }}>
+              <Input
+                label="Configured File Name *"
+                value={editConfigName}
+                onChange={(e) => setEditConfigName(e.target.value)}
+                placeholder="e.g. JPMorgan Q4 Wave 3"
+              />
+              <Select label="Time Limit to Use in Job" value={editValidHours} onChange={(e) => setEditValidHours(e.target.value)}>
+                <option value="24">24 Hours</option>
+                <option value="48">48 Hours</option>
+                <option value="72">72 Hours</option>
+                <option value="168">7 Days</option>
+                <option value="">No Time Limit</option>
+              </Select>
+              <Select label="Campaign (Optional)" value={editCampaignCode} onChange={(e) => setEditCampaignCode(e.target.value)}>
+                <option value="">Any Campaign</option>
+                {campaigns.map((c) => (
+                  <option key={c.id} value={c.campaign_code}>
+                    {c.campaign_code} — {c.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <Button size="sm" loading={savingConfig} onClick={() => handleSaveIntakeConfig(editingId, true)}>
+                Save &amp; Mark Ready
+              </Button>
+              <Button size="sm" variant="secondary" loading={savingConfig} onClick={() => handleSaveIntakeConfig(editingId, false)}>
+                Save as Incomplete (Not Ready)
+              </Button>
+            </div>
+          </div>
+        )}
         <div className="mf-table-wrap">
           <table className="mf-table">
             <thead>
               <tr>
                 <th>ID</th>
                 <th>Partner</th>
-                <th>File</th>
+                <th>Configured Name / File</th>
                 <th>Campaign</th>
-                <th>Rows</th>
-                <th>Cols</th>
-                <th>Status</th>
+                <th>Rows / Cols</th>
+                <th>Time Limit</th>
+                <th>Readiness</th>
                 <th>Action</th>
               </tr>
             </thead>
             <tbody>
               {recent.map((r) => {
                 const p = partners.find((item) => item.id === r.partner_id)
+                const exp = formatExpiry(r.expires_at)
+                const isReady = r.status === 'READY_FOR_INTAKE' && r.is_configured_ready && !exp.expired
+                const badgeStatus =
+                  r.status === 'REJECTED'
+                    ? 'REJECTED'
+                    : exp.expired
+                      ? 'EXPIRED'
+                      : r.is_configured_ready
+                        ? 'READY'
+                        : 'INCOMPLETE'
                 return (
                 <tr key={r.id}>
                   <td>#{r.id}</td>
                   <td>{p ? p.code : `#${r.partner_id}`}</td>
-                  <td style={{ fontWeight: 600 }}>{r.file_name}</td>
-                  <td>{r.campaign_code || 'Any'}</td>
-                  <td>{r.row_count_preview.toLocaleString()}</td>
-                  <td>{r.column_count}</td>
                   <td>
-                    <StatusBadge status={r.status === 'READY_FOR_INTAKE' ? 'COMPLETED' : 'FAILED'} />
+                    <div style={{ fontWeight: 600 }}>
+                      {r.configured_name || <span style={{ color: '#B45309', fontStyle: 'italic' }}>Unconfigured Name</span>}
+                    </div>
+                    <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>{r.file_name}</div>
+                  </td>
+                  <td>{r.campaign_code || 'Any'}</td>
+                  <td>{r.row_count_preview.toLocaleString()} / {r.column_count}</td>
+                  <td style={{ fontSize: 12, color: exp.expired ? 'var(--color-danger)' : 'var(--color-text-secondary)', fontWeight: exp.expired ? 700 : 400 }}>
+                    {exp.label}
+                  </td>
+                  <td>
+                    <StatusBadge status={badgeStatus} />
                   </td>
                   <td>
                     {r.status === 'READY_FOR_INTAKE' ? (
                       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => {
+                            setEditingId(r.id)
+                            setEditConfigName(r.configured_name || r.file_name.replace(/\.[^.]+$/, ''))
+                            setEditValidHours('48')
+                            setEditCampaignCode(r.campaign_code || '')
+                          }}
+                        >
+                          Configure
+                        </Button>
                         <Button
                           size="sm"
                           variant="secondary"
@@ -530,10 +705,12 @@ export function IntakePage() {
                             notify('success', `Loaded ${r.detected_headers?.length || 0} headers from ${r.file_name}`)
                           }}
                         >
-                          Map Columns
+                          Map
                         </Button>
                         <Button
                           size="sm"
+                          disabled={!isReady}
+                          title={!isReady ? 'Configure name, time limit, and mark Ready first' : undefined}
                           onClick={() => navigate(`/upload?partner_id=${r.partner_id}&intake_id=${r.id}`)}
                         >
                           Use in New Job →

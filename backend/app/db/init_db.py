@@ -93,6 +93,17 @@ def init_db() -> None:
         with engine.begin() as conn:
             if "valid_until" not in excl_cols:
                 conn.execute(text("ALTER TABLE state_product_exclusions ADD COLUMN valid_until DATE"))
+    if "intake_checks" in inspector.get_table_names():
+        intake_cols = {c["name"] for c in inspector.get_columns("intake_checks")}
+        with engine.begin() as conn:
+            if "configured_name" not in intake_cols:
+                conn.execute(text("ALTER TABLE intake_checks ADD COLUMN configured_name VARCHAR(128)"))
+            if "expires_at" not in intake_cols:
+                conn.execute(text("ALTER TABLE intake_checks ADD COLUMN expires_at TIMESTAMP"))
+            if "is_configured_ready" not in intake_cols:
+                conn.execute(
+                    text("ALTER TABLE intake_checks ADD COLUMN is_configured_ready BOOLEAN NOT NULL DEFAULT TRUE")
+                )
 
 
 def seed_initial_data() -> None:
