@@ -253,10 +253,21 @@ export function BankPipelinesPage() {
                           <Button
                             type="button"
                             size="sm"
+                            variant={
+                              String(selectedPipeByBank[bank.partner_id] || '') === String(bank.active_pipeline?.id || '')
+                                ? 'secondary'
+                                : 'primary'
+                            }
+                            disabled={
+                              String(selectedPipeByBank[bank.partner_id] || '') === String(bank.active_pipeline?.id || '')
+                            }
                             loading={savingDefaultId === bank.partner_id}
                             onClick={() => handleSetActiveDefault(bank)}
                           >
-                            <CheckCircle2 size={13} /> Set Active
+                            <CheckCircle2 size={13} />{' '}
+                            {String(selectedPipeByBank[bank.partner_id] || '') === String(bank.active_pipeline?.id || '')
+                              ? 'Active ✓'
+                              : 'Set Active'}
                           </Button>
                         )}
                       </div>

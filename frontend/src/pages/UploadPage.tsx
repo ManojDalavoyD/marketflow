@@ -62,6 +62,7 @@ export function UploadPage() {
   const [selectedPipelineId, setSelectedPipelineId] = useState('')
   const [layouts, setLayouts] = useState<LayoutItem[]>([])
   const [layoutsLoading, setLayoutsLoading] = useState(true)
+  const [loadingReady, setLoadingReady] = useState(true)
   const [ruleSets, setRuleSets] = useState<RuleSetItem[]>([])
   const [suppLists, setSuppLists] = useState<SuppressionListItem[]>([])
   const [campaigns, setCampaigns] = useState<
@@ -227,6 +228,7 @@ export function UploadPage() {
 
   useEffect(() => {
     if (!partnerId) return
+    setLoadingReady(true)
     apiRequest<
       Array<{ id: number; partner_id: number; file_name: string; campaign_code: string | null; row_count_preview: number; column_count: number; detected_headers: string[] }>
     >(`/api/v1/intake/ready?partner_id=${partnerId}`)
@@ -244,6 +246,7 @@ export function UploadPage() {
         }
       })
       .catch(() => setReadyFiles([]))
+      .finally(() => setLoadingReady(false))
   }, [partnerId])
 
   async function handleUpload(e: FormEvent) {
@@ -560,7 +563,11 @@ export function UploadPage() {
               )
             )}
 
-            {readyFiles.length === 0 ? (
+            {loadingReady ? (
+              <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', padding: '8px 0' }}>
+                Checking staged intake-ready files...
+              </div>
+            ) : readyFiles.length === 0 ? (
               <div
                 style={{
                   padding: 14,
