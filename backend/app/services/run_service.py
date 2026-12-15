@@ -684,11 +684,15 @@ def execute_pipeline_for_run(
     csi_flags = get_partner_csi_map(db, run.partner_id)
     enabled_widgets: dict[str, dict[str, Any]] = {}
     node_stage_map: dict[str, int] = {}
+    node_order_map: dict[str, int] = {}
     if active_pipe is not None and active_pipe.nodes_json:
-        for node in active_pipe.nodes_json:
+        for idx_n, node in enumerate(
+            sorted(active_pipe.nodes_json, key=lambda n: int(n.get("order", 999))), start=1
+        ):
             wkey = str(node.get("widget_key") or "")
             if wkey and node.get("enabled", True):
                 enabled_widgets[wkey] = dict(node.get("settings_override") or {})
+                node_order_map[wkey] = int(node.get("order", idx_n))
                 if node.get("stage_number") is not None:
                     node_stage_map[wkey] = max(1, min(7, int(node["stage_number"])))
 
@@ -1076,66 +1080,82 @@ def execute_pipeline_for_run(
                 if append_rows:
                     df = pl.concat([df, pl.DataFrame(append_rows)], how="diagonal_relaxed")
 
-    # Step 5: Deduplication
-    if resumed_order < 5:
-        in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-        if _widget_on("deduplication"):
-            dedupe_cfg = cfg.get("deduplication", {})
-            w_dedupe = enabled_widgets.get("deduplication", {})
-            dedupe_level = dedupe_cfg.get(
-                "level",
-                w_dedupe.get("dedupe_level") or ("household" if w_dedupe.get("household_mode", True) else "individual"),
+    # Steps 5 & 6: Execute Deduplication and Suppression in visual flowchart order
+    dedupe_vis_order = node_order_map.get("deduplication", 999)
+    supp_vis_orders = [
+        node_order_map[k]
+        for k in ("member_match", "prospect_member_split", "global_drops", "state_filter", "client_suppression")
+        if k in node_order_map
+    ]
+    supp_vis_order = min(supp_vis_orders) if supp_vis_orders else 999
+    stage_5_6_order = (
+        ["suppression", "deduplication"]
+        if (active_pipe is not None and supp_vis_order < dedupe_vis_order)
+        else ["deduplication", "suppression"]
+    )
+
+    for _dyn_step_order, _dyn_stage in enumerate(stage_5_6_order, start=5):
+        if resumed_order >= _dyn_step_order:
+            continue
+        if _dyn_stage == "deduplication":
+            in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+            if _widget_on("deduplication"):
+                dedupe_cfg = cfg.get("deduplication", {})
+                w_dedupe = enabled_widgets.get("deduplication", {})
+                dedupe_level = dedupe_cfg.get(
+                    "level",
+                    w_dedupe.get("dedupe_level") or ("household" if w_dedupe.get("household_mode", True) else "individual"),
+                )
+                match_key_preset = dedupe_cfg.get("match_key_preset", w_dedupe.get("match_key_preset", "strict"))
+                survivorship = dedupe_cfg.get("survivorship", w_dedupe.get("survivorship", "most_recent_then_most_complete"))
+                if (
+                    "dedupe_stop_pct" in w_dedupe
+                    and w_dedupe["dedupe_stop_pct"] is not None
+                    and not any(getattr(t, "step_name", None) == "deduplication" for t in tolerances)
+                ):
+                    from types import SimpleNamespace
+
+                    stop_ded = float(w_dedupe["dedupe_stop_pct"])
+                    tolerances = list(tolerances) + [
+                        SimpleNamespace(
+                            step_name="deduplication",
+                            metric_name="rejected_pct",
+                            warn_pct=max(0.0, stop_ded * 0.7),
+                            stop_pct=stop_ded,
+                        )
+                    ]
+                df, dedupe_reasons = step_deduplicate(
+                    df,
+                    level=dedupe_level,
+                    match_key_preset=match_key_preset,
+                    survivorship=survivorship,
+                )
+            else:
+                dedupe_reasons = {}
+            df, cw5_reasons = _run_custom_widgets_for_stage(
+                db, df=df, stage_num=5, custom_by_stage=custom_by_stage, enabled_widgets=enabled_widgets, csi_flags=csi_flags, run=run
             )
-            match_key_preset = dedupe_cfg.get("match_key_preset", w_dedupe.get("match_key_preset", "strict"))
-            survivorship = dedupe_cfg.get("survivorship", w_dedupe.get("survivorship", "most_recent_then_most_complete"))
-            if (
-                "dedupe_stop_pct" in w_dedupe
-                and w_dedupe["dedupe_stop_pct"] is not None
-                and not any(getattr(t, "step_name", None) == "deduplication" for t in tolerances)
+            for k, v in cw5_reasons.items():
+                dedupe_reasons[k] = dedupe_reasons.get(k, 0) + v
+            rej_cnt = sum(dedupe_reasons.values())
+            if _record_step_metric(
+                db,
+                run=run,
+                step_name="deduplication",
+                step_order=_dyn_step_order,
+                in_count=in_cnt,
+                passed_count=in_cnt - rej_cnt,
+                changed_count=0,
+                rejected_count=rej_cnt,
+                reason_counts=dedupe_reasons,
+                tolerances=tolerances,
+                override_stop=override_stop,
             ):
-                from types import SimpleNamespace
+                return _pause_for_review(db, run, "deduplication", actor, df=df)
+            _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "deduplication", df)
+            continue
 
-                stop_ded = float(w_dedupe["dedupe_stop_pct"])
-                tolerances = list(tolerances) + [
-                    SimpleNamespace(
-                        step_name="deduplication",
-                        metric_name="rejected_pct",
-                        warn_pct=max(0.0, stop_ded * 0.7),
-                        stop_pct=stop_ded,
-                    )
-                ]
-            df, dedupe_reasons = step_deduplicate(
-                df,
-                level=dedupe_level,
-                match_key_preset=match_key_preset,
-                survivorship=survivorship,
-            )
-        else:
-            dedupe_reasons = {}
-        df, cw5_reasons = _run_custom_widgets_for_stage(
-            db, df=df, stage_num=5, custom_by_stage=custom_by_stage, enabled_widgets=enabled_widgets, csi_flags=csi_flags, run=run
-        )
-        for k, v in cw5_reasons.items():
-            dedupe_reasons[k] = dedupe_reasons.get(k, 0) + v
-        rej_cnt = sum(dedupe_reasons.values())
-        if _record_step_metric(
-            db,
-            run=run,
-            step_name="deduplication",
-            step_order=5,
-            in_count=in_cnt,
-            passed_count=in_cnt - rej_cnt,
-            changed_count=0,
-            rejected_count=rej_cnt,
-            reason_counts=dedupe_reasons,
-            tolerances=tolerances,
-            override_stop=override_stop,
-        ):
-            return _pause_for_review(db, run, "deduplication", actor, df=df)
-        _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "deduplication", df)
-
-    # Step 6: Member Match / Prospect-Member Split + Suppression & State/Product Exclusions
-    if resumed_order < 6:
+        # Suppression & Member Match / Split
         in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
         w_client_supp = enabled_widgets.get("client_suppression", {})
         if (
@@ -1296,7 +1316,7 @@ def execute_pipeline_for_run(
             db,
             run=run,
             step_name="suppression",
-            step_order=6,
+            step_order=_dyn_step_order,
             in_count=in_cnt,
             passed_count=in_cnt - rej_cnt,
             changed_count=0,

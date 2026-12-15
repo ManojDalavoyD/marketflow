@@ -422,6 +422,19 @@ export function RunDetailPage() {
                               Drop: <strong>{m.rejected_count}</strong>
                             </span>
                           </div>
+                          {node.widget_key === 'universe_assembly' && (() => {
+                            const ncoaMetric = metricsByStep.get('postal_ncoa')
+                            const step5Metric = run.step_metrics.find((s) => s.step_order === 5)
+                            const added =
+                              ncoaMetric && step5Metric
+                                ? Math.max(0, step5Metric.in_count - ncoaMetric.passed_count)
+                                : 0
+                            return added > 0 ? (
+                              <div style={{ fontSize: 11, fontWeight: 600, color: 'var(--color-primary)' }}>
+                                +{added.toLocaleString()} CRM Cross-Sell Merged (Total: {step5Metric?.in_count.toLocaleString()})
+                              </div>
+                            ) : null
+                          })()}
                           {m.changed_count > 0 && (
                             <div style={{ fontSize: 11, color: 'var(--color-primary)' }}>
                               Standardized / Updated: {m.changed_count}
