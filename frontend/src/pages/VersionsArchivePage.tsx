@@ -6,7 +6,7 @@ import { isWriteRole } from '../config/rbac'
 import { useAuth } from '../context/AuthContext'
 
 interface VersionCatalogItem {
-  entity_type: 'pipeline' | 'rule_set' | 'suppression_list'
+  entity_type: 'pipeline' | 'rule_set' | 'suppression_list' | 'widget'
   entity_id: number
   partner_id: number | null
   name: string
@@ -33,6 +33,7 @@ const ENTITY_LABELS: Record<string, string> = {
   pipeline: 'Pipeline',
   rule_set: 'RuleSet',
   suppression_list: 'Suppression List',
+  widget: 'Custom Widget',
 }
 
 export function VersionsArchivePage() {
@@ -43,7 +44,7 @@ export function VersionsArchivePage() {
   const [items, setItems] = useState<VersionCatalogItem[]>([])
   const [logs, setLogs] = useState<ArchiveLogItem[]>([])
   const [statusTab, setStatusTab] = useState<'ALL' | 'ACTIVE' | 'ARCHIVED'>('ALL')
-  const [typeFilter, setTypeFilter] = useState<'ALL' | 'pipeline' | 'rule_set' | 'suppression_list'>('ALL')
+  const [typeFilter, setTypeFilter] = useState<'ALL' | 'pipeline' | 'rule_set' | 'suppression_list' | 'widget'>('ALL')
   const [inspectItem, setInspectItem] = useState<VersionCatalogItem | null>(null)
   const [busyKey, setBusyKey] = useState<string | null>(null)
 
@@ -134,6 +135,7 @@ export function VersionsArchivePage() {
               <option value="pipeline">Pipelines</option>
               <option value="rule_set">RuleSets</option>
               <option value="suppression_list">Suppression Lists</option>
+              <option value="widget">Custom Widgets</option>
             </Select>
           </div>
         }

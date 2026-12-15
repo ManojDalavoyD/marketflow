@@ -26,6 +26,8 @@ interface PartnerOption {
   id: number
   code: string
   name: string
+  s3_landing_prefix?: string
+  delivery_schedule_cron?: string | null
 }
 
 interface WidgetSettingField {
@@ -251,6 +253,11 @@ export function PipelineDesignerPage() {
   function moveNode(index: number, dir: -1 | 1) {
     const target = index + dir
     if (target < 0 || target >= nodes.length) return
+    const isLocked = (k: string) => k === 'file_upload' || k === 'file_standardisation'
+    if (isLocked(nodes[index].widget_key) || isLocked(nodes[target].widget_key)) {
+      notify('error', 'File Intake & Standardisation positions are locked at Stage 1')
+      return
+    }
     const copy = [...nodes]
     const tmp = copy[index]
     copy[index] = copy[target]
@@ -740,18 +747,18 @@ export function PipelineDesignerPage() {
                       <span>{overrideCount > 0 ? `${overrideCount} config param(s)` : def?.execution_mode || 'BUILTIN'}</span>
                       {canEditDraft && (
                         <div style={{ display: 'flex', gap: 3 }} onClick={(e) => e.stopPropagation()}>
-                          <button type="button" title="Move Up" disabled={idx === 0} onClick={() => moveNode(idx, -1)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2 }}>
-                            <ArrowUp size={11} />
-                          </button>
-                          <button type="button" title="Move Down" disabled={idx === nodes.length - 1} onClick={() => moveNode(idx, 1)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2 }}>
-                            <ArrowDown size={11} />
-                          </button>
                           {node.widget_key === 'file_upload' || node.widget_key === 'file_standardisation' ? (
-                            <span style={{ fontSize: 9, fontWeight: 700, padding: '1px 5px', borderRadius: 999, backgroundColor: '#EFF6FF', color: '#1D4ED8' }}>
-                              Required
+                            <span style={{ fontSize: 9, fontWeight: 700, padding: '1px 6px', borderRadius: 999, backgroundColor: '#EFF6FF', color: '#1D4ED8' }}>
+                              Locked · Required
                             </span>
                           ) : (
                             <>
+                              <button type="button" title="Move Up" disabled={idx === 0} onClick={() => moveNode(idx, -1)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2 }}>
+                                <ArrowUp size={11} />
+                              </button>
+                              <button type="button" title="Move Down" disabled={idx === nodes.length - 1} onClick={() => moveNode(idx, 1)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2 }}>
+                                <ArrowDown size={11} />
+                              </button>
                               <button type="button" title="Toggle" onClick={() => toggleNode(node.node_id)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2, fontSize: 10, fontWeight: 700 }}>
                                 {node.enabled ? 'Skip' : 'On'}
                               </button>
@@ -791,37 +798,55 @@ export function PipelineDesignerPage() {
               </div>
             ) : (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 12, maxHeight: 510, overflowY: 'auto' }}>
-                <div
-                  style={{
-                    padding: 10,
-                    borderRadius: 'var(--radius-sm)',
-                    backgroundColor: '#F0F9FF',
-                    border: '1px solid #BAE6FD',
-                    fontSize: 12,
-                    color: '#0C4A6E',
-                    lineHeight: 1.45,
-                  }}
-                >
-                  <div style={{ fontWeight: 700, fontSize: 11, textTransform: 'uppercase', letterSpacing: 0.4, marginBottom: 4 }}>
-                    What This Widget Does
-                  </div>
-                  <div>{selectedDef.description || 'Configures this pipeline step for the selected partner.'}</div>
-                </div>
+                <p style={{ margin: 0, fontSize: 12, color: 'var(--color-text-secondary)', lineHeight: 1.5 }}>
+                  {selectedDef.description || 'Configures this pipeline step for the selected partner.'}
+                </p>
 
-                <div
+                <details
                   style={{
-                    padding: 10,
                     borderRadius: 'var(--radius-sm)',
                     backgroundColor: 'var(--color-bg)',
                     border: '1px solid var(--color-border)',
+                    padding: '6px 10px',
                     fontSize: 11,
                   }}
                 >
-                  <div><strong>Stage:</strong> {selectedDef.stage_number}. {selectedDef.stage_name}</div>
-                  <div><strong>Inputs:</strong> {selectedDef.inputs_summary || 'Upstream rows'}</div>
-                  <div><strong>Outputs:</strong> {selectedDef.outputs_summary || 'Processed rows'}</div>
-                  <div><strong>Owner:</strong> {selectedDef.data_owner}</div>
-                </div>
+                  <summary style={{ cursor: 'pointer', fontWeight: 600, color: 'var(--color-navy)' }}>
+                    ⓘ Stage {selectedDef.stage_number} ({selectedDef.stage_name}) · {selectedDef.data_owner}
+                  </summary>
+                  <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 3, color: 'var(--color-text-secondary)' }}>
+                    <div><strong>Inputs:</strong> {selectedDef.inputs_summary || 'Upstream rows'}</div>
+                    <div><strong>Outputs:</strong> {selectedDef.outputs_summary || 'Processed rows'}</div>
+                  </div>
+                </details>
+
+                {selectedNode.widget_key === 'file_upload' && (() => {
+                  const activePartner = partners.find((p) => String(p.id) === partnerId)
+                  if (!activePartner) return null
+                  return (
+                    <div
+                      style={{
+                        borderRadius: 'var(--radius-sm)',
+                        border: '1px solid var(--color-border)',
+                        backgroundColor: 'var(--color-bg)',
+                        padding: '8px 10px',
+                        fontSize: 11,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 4,
+                      }}
+                    >
+                      <div style={{ color: 'var(--color-text-secondary)', fontWeight: 600 }}>Landing Folder</div>
+                      <div style={{ fontFamily: 'monospace', color: 'var(--color-navy)', wordBreak: 'break-all' }}>
+                        {activePartner.s3_landing_prefix || `partners/${activePartner.code.toLowerCase()}/inbox/`}
+                      </div>
+                      <div style={{ color: 'var(--color-text-secondary)', fontWeight: 600, marginTop: 4 }}>Delivery Schedule</div>
+                      <div style={{ fontFamily: 'monospace', color: 'var(--color-navy)' }}>
+                        {activePartner.delivery_schedule_cron || '0 6 * * 1 (Weekly / On-Demand)'}
+                      </div>
+                    </div>
+                  )
+                })()}
 
                 {selectedNode.widget_key === 'client_rules' && (
                   <Select

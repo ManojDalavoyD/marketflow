@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { Blocks, CheckCircle2, Plus } from 'lucide-react'
+import { Archive, Blocks, CheckCircle2, Plus, Trash2 } from 'lucide-react'
 import { apiRequest } from '../api/client'
 import { Button, Card, Input, Select, StatCard, StatusBadge, useToast } from '../components/ui'
 import { WorkflowStepper } from '../components/WorkflowStepper'
@@ -205,7 +205,28 @@ export function WidgetsPage() {
     }
   }
 
+  async function handleArchiveWidget(w: WidgetItem) {
+    try {
+      await apiRequest(`/api/v1/versions/widget/${w.id}/archive`, { method: 'POST' })
+      notify('success', `Archived custom widget "${w.name}" (viewable in Versions & Archive)`)
+      load()
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Archive failed')
+    }
+  }
+
+  async function handleDeleteWidget(w: WidgetItem) {
+    try {
+      await apiRequest(`/api/v1/widgets/${w.id}`, { method: 'DELETE' })
+      notify('success', `Deleted custom widget "${w.name}"`)
+      load()
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Delete failed')
+    }
+  }
+
   const visibleWidgets = widgets.filter((w) => {
+    if (w.status === 'ARCHIVED') return false
     if (stageFilter !== 'ALL' && String(w.stage_number) !== stageFilter) return false
     const isBeta = w.name.includes('[BETA]') || w.data_owner.toLowerCase().includes('beta')
     if (modeFilter === 'BETA' && !isBeta) return false
@@ -526,13 +547,25 @@ export function WidgetsPage() {
                 >
                   <div><strong>In:</strong> {w.inputs_summary || '—'}</div>
                   <div><strong>Out:</strong> {w.outputs_summary || '—'}</div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, paddingTop: 4, borderTop: '1px dashed var(--color-border)' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, paddingTop: 4, borderTop: '1px dashed var(--color-border)', gap: 6, flexWrap: 'wrap' }}>
                     <span style={{ color: 'var(--color-text-secondary)' }}>Owner: <strong>{w.data_owner}</strong></span>
-                    {canEdit && w.status === 'DRAFT' && (
-                      <Button size="sm" onClick={() => handlePublish(w.id)}>
-                        <CheckCircle2 size={13} /> Publish
-                      </Button>
-                    )}
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      {canEdit && w.status === 'DRAFT' && (
+                        <Button size="sm" onClick={() => handlePublish(w.id)}>
+                          <CheckCircle2 size={13} /> Publish
+                        </Button>
+                      )}
+                      {canEdit && w.execution_mode !== 'BUILTIN' && (
+                        <>
+                          <Button size="sm" variant="secondary" title="Archive custom widget" onClick={() => handleArchiveWidget(w)}>
+                            <Archive size={13} /> Archive
+                          </Button>
+                          <Button size="sm" variant="danger" title="Delete custom widget" onClick={() => handleDeleteWidget(w)}>
+                            <Trash2 size={13} /> Delete
+                          </Button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>

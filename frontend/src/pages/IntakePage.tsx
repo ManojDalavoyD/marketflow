@@ -13,6 +13,7 @@ interface PartnerOption {
 
 interface CampaignOption {
   id: number
+  partner_id?: number | null
   campaign_code: string
   name: string
   product_code: string
@@ -308,7 +309,16 @@ export function IntakePage() {
             <Select
               label="Partner Bank"
               value={partnerId}
-              onChange={(e) => setPartnerId(e.target.value)}
+              onChange={(e) => {
+                const nextPid = e.target.value
+                setPartnerId(nextPid)
+                if (campaignCode) {
+                  const ok = campaigns.some(
+                    (c) => c.campaign_code === campaignCode && (c.partner_id === Number(nextPid) || c.partner_id == null),
+                  )
+                  if (!ok) setCampaignCode('')
+                }
+              }}
               required
             >
               {partners.map((p) => (
@@ -324,11 +334,13 @@ export function IntakePage() {
               onChange={(e) => setCampaignCode(e.target.value)}
             >
               <option value="">Any / Select at Job Creation</option>
-              {campaigns.map((c) => (
-                <option key={c.id} value={c.campaign_code}>
-                  {c.campaign_code} — {c.name} ({c.product_code})
-                </option>
-              ))}
+              {campaigns
+                .filter((c) => !partnerId || c.partner_id === Number(partnerId) || c.partner_id == null)
+                .map((c) => (
+                  <option key={c.id} value={c.campaign_code}>
+                    {c.campaign_code} — {c.name} ({c.product_code})
+                  </option>
+                ))}
             </Select>
 
             <FileDropzone file={file} onFileSelect={setFile} />
@@ -634,11 +646,16 @@ export function IntakePage() {
               </Select>
               <Select label="Campaign (Optional)" value={editCampaignCode} onChange={(e) => setEditCampaignCode(e.target.value)}>
                 <option value="">Any Campaign</option>
-                {campaigns.map((c) => (
-                  <option key={c.id} value={c.campaign_code}>
-                    {c.campaign_code} — {c.name}
-                  </option>
-                ))}
+                {campaigns
+                  .filter((c) => {
+                    const rowPartner = recent.find((rc) => rc.id === editingId)?.partner_id
+                    return !rowPartner || c.partner_id === rowPartner || c.partner_id == null
+                  })
+                  .map((c) => (
+                    <option key={c.id} value={c.campaign_code}>
+                      {c.campaign_code} — {c.name}
+                    </option>
+                  ))}
               </Select>
             </div>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>

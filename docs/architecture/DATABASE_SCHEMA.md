@@ -1,6 +1,6 @@
 # MarketFlow — Dual-RDS Database Schema
 
-MarketFlow separates **LBG Company / Prospect Processing Data** from **Acxiom Third-Party Compliance & Postal Reference Data** across two isolated PostgreSQL 16 RDS instances (`DATABASE_URL` and `ACXIOM_DATABASE_URL`) to enforce strict data-governance boundaries.
+MarketFlow separates **LBG Company / Prospect Processing Data** (`DATABASE_URL` → `/marketflow`) from **Acxiom Third-Party Compliance & Postal Reference Data** (`ACXIOM_DATABASE_URL` → `/acxiom_vendor`) across two logically isolated PostgreSQL 16 databases (hosted on `marketflow-dev-pg` in AWS dev, or separate RDS instances in production) to enforce strict data-governance boundaries.
 
 ---
 
@@ -57,6 +57,13 @@ erDiagram
 | `dbm_job_reports` | Direct-Mail Marketing summary + AI Propensity & US-State ML forecast payloads | `id`, `run_id`, `partner_id`, `summary_json`, `ai_forecast_json`, `status` |
 | `ingested_files` | SHA-256 duplicate guard for S3 / SFTP auto-intake | `id`, `partner_id`, `file_name`, `sha256_checksum`, `source_type`, `source_path`, `run_id` |
 | `audit_logs` | Immutable security & operational event log | `id`, `actor_user_id`, `actor_role`, `action`, `entity_type`, `entity_id`, `partner_id`, `old_value`, `new_value`, `created_at` |
+| `widget_definitions` | Canonical, Beta AI, and custom `PYTHON`/`SQL` widget registry | `id`, `key`, `name`, `stage_number`, `execution_mode`, `settings_schema_json`, `default_settings_json`, `status` |
+| `partner_pipelines` | Versioned partner flowchart pipelines (`nodes_json`) | `id`, `partner_id`, `name`, `version`, `status`, `nodes_json`, `is_active` |
+| `partner_csi_flags` | Per-partner runtime CSI flags (`STATE_FILTER_STATES`, `NCOA_WINDOW_MONTHS`, etc.) | `id`, `partner_id`, `flag_key`, `flag_value`, `description` |
+| `intake_checks` | 5-gate File Intake pre-checks & staged S3/local file metadata | `id`, `partner_id`, `campaign_code`, `product_code`, `file_name`, `staged_key`, `status`, `column_map_json` |
+| `archived_version_records` | Audit snapshots of archived/deleted Pipelines, RuleSets, and Suppression Lists | `id`, `entity_type`, `entity_id`, `name`, `version`, `snapshot_json`, `archived_by`, `archived_at` |
+| `seed_decoy_addresses` | Controlled Seed/Decoy QA addresses for Stage 6 fulfilment verification | `id`, `partner_id`, `seed_key`, `first_name`, `last_name`, `address_line_1`, `city`, `state`, `zip5` |
+| `media_offer_links` | Campaign-to-offer/media code mapping for Stage 3 Media Link | `id`, `campaign_code`, `media_code`, `offer_code`, `description` |
 
 ---
 

@@ -21,7 +21,7 @@ from app.models.suppression import (
     SuppressionStatusEnum,
 )
 from app.models.user import RoleEnum, User
-from app.models.widgets import IntakeCheck, IntakeCheckStatusEnum, PartnerPipeline
+from app.models.widgets import IntakeCheck, IntakeCheckStatusEnum, PartnerPipeline, WidgetDefinition
 from app.schemas.run import RunResponse, RunReviewAction
 from app.services.certificate_service import generate_run_certificate_pdf
 from app.services.rules_service import DEFAULT_RULE_CONFIG
@@ -381,6 +381,7 @@ def run_from_staged_intake(
 
 @router.post("/batch-from-intake", status_code=status.HTTP_201_CREATED)
 def run_parallel_batch_from_intake(
+    background_tasks: BackgroundTasks,
     intake_check_ids_json: str = Form(...),
     campaign_code: str = Form("CAMP2026_Q4"),
     product_code: str = Form("DEFAULT"),
@@ -388,6 +389,8 @@ def run_parallel_batch_from_intake(
     suppress_existing_customers: bool = Form(True),
     suppress_prior_responders: bool = Form(True),
     rule_set_id: int | None = Form(default=None),
+    pipeline_id: int | None = Form(default=None),
+    async_dispatch: bool = Form(default=True),
     db: Session = Depends(get_db),
     current_user: User = Depends(
         require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST)
@@ -445,6 +448,7 @@ def run_parallel_batch_from_intake(
             suppress_existing_customers=suppress_existing_customers,
             suppress_prior_responders=suppress_prior_responders,
             rule_set_id=rule_set_id,
+            pipeline_id=pipeline_id,
         )
         created_run_ids.append(run.id)
 
@@ -452,14 +456,7 @@ def run_parallel_batch_from_intake(
     bind_url = str(getattr(db.bind, "url", ""))
     is_in_memory = ":memory:" in bind_url or bind_url.endswith("://")
 
-    if is_in_memory or len(created_run_ids) == 1:
-        for rid in created_run_ids:
-            r = db.query(Run).filter(Run.id == rid).first()
-            if r is not None:
-                execute_pipeline_for_run(db, run=r, actor=current_user)
-    else:
-        actor_id = current_user.id
-
+    def _run_parallel_bg(run_ids: list[int], actor_id: int) -> None:
         def _worker(rid: int) -> None:
             wdb = SessionLocal()
             try:
@@ -470,8 +467,28 @@ def run_parallel_batch_from_intake(
             finally:
                 wdb.close()
 
-        with ThreadPoolExecutor(max_workers=min(4, len(created_run_ids))) as pool:
-            list(pool.map(_worker, created_run_ids))
+        with ThreadPoolExecutor(max_workers=min(4, len(run_ids))) as pool:
+            list(pool.map(_worker, run_ids))
+
+    if is_in_memory or not async_dispatch:
+        if is_in_memory or len(created_run_ids) == 1:
+            for rid in created_run_ids:
+                r = db.query(Run).filter(Run.id == rid).first()
+                if r is not None:
+                    execute_pipeline_for_run(db, run=r, actor=current_user)
+        else:
+            _run_parallel_bg(created_run_ids, current_user.id)
+    else:
+        for r in db.query(Run).filter(Run.id.in_(created_run_ids)).all():
+            r.status = RunStatusEnum.RUNNING
+        db.commit()
+        if settings.use_celery_dispatch:
+            from app.worker import execute_run_task
+
+            for rid in created_run_ids:
+                execute_run_task.delay(rid)
+        else:
+            background_tasks.add_task(_run_parallel_bg, created_run_ids, current_user.id)
 
     elapsed = round(time.perf_counter() - t0, 2)
     db.expire_all()
@@ -529,6 +546,28 @@ def get_run_detail(
         pipe = db.query(PartnerPipeline).filter(PartnerPipeline.id == run.pipeline_id).first()
         if pipe is not None:
             setattr(run, "pipeline_name", f"{pipe.name} (v{pipe.version})")
+            raw_nodes = sorted(pipe.nodes_json or [], key=lambda n: int(n.get("order", 999)))
+            w_keys = [str(n.get("widget_key")) for n in raw_nodes if n.get("widget_key")]
+            w_map = {
+                w.key: w
+                for w in db.query(WidgetDefinition).filter(WidgetDefinition.key.in_(w_keys)).all()
+            } if w_keys else {}
+            enriched_nodes = []
+            for idx, node in enumerate(raw_nodes, start=1):
+                w_key = str(node.get("widget_key") or "")
+                w_def = w_map.get(w_key)
+                enriched_nodes.append(
+                    {
+                        "widget_key": w_key,
+                        "widget_name": w_def.name if w_def else w_key,
+                        "stage_number": w_def.stage_number if w_def else node.get("stage_number", 1),
+                        "stage_name": w_def.stage_name if w_def else node.get("stage_name", ""),
+                        "execution_mode": w_def.execution_mode.value if w_def else "BUILTIN",
+                        "enabled": bool(node.get("enabled", True)),
+                        "order": int(node.get("order", idx)),
+                    }
+                )
+            setattr(run, "pipeline_nodes", enriched_nodes)
     store = get_storage_backend()
     settings = get_settings()
     setattr(

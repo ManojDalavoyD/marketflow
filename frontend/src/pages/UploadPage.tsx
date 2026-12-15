@@ -40,16 +40,6 @@ export function UploadPage() {
   const [readyFiles, setReadyFiles] = useState<
     Array<{ id: number; partner_id: number; file_name: string; configured_name?: string | null; expires_at?: string | null; campaign_code: string | null; row_count_preview: number; column_count: number; detected_headers: string[] }>
   >([])
-  const [allReadyFiles, setAllReadyFiles] = useState<
-    Array<{ id: number; partner_id: number; file_name: string; configured_name?: string | null; expires_at?: string | null; campaign_code: string | null; row_count_preview: number; column_count: number; detected_headers: string[] }>
-  >([])
-  const [runMode, setRunMode] = useState<'single' | 'batch'>('single')
-  const [batchSelectedIds, setBatchSelectedIds] = useState<number[]>([])
-  const [batchResult, setBatchResult] = useState<{
-    elapsed_seconds: number
-    count: number
-    runs: Array<{ id: number; partner_id: number; file_name: string; status: string; total_in: number; total_mailable: number; total_rejected: number }>
-  } | null>(null)
   const [selectedIntakeId, setSelectedIntakeId] = useState(searchParams.get('intake_id') || '')
   interface PipelineNodeSummary {
     widget_key: string
@@ -66,7 +56,7 @@ export function UploadPage() {
   const [ruleSets, setRuleSets] = useState<RuleSetItem[]>([])
   const [suppLists, setSuppLists] = useState<SuppressionListItem[]>([])
   const [campaigns, setCampaigns] = useState<
-    Array<{ id: number; campaign_code: string; name: string; product_code: string; remaining_volume: number | null; status: string }>
+    Array<{ id: number; partner_id?: number | null; campaign_code: string; name: string; product_code: string; remaining_volume: number | null; status: string }>
   >([])
   const [selectedCampaignId, setSelectedCampaignId] = useState('')
   const [campaignCode, setCampaignCode] = useState('CAMP2026_Q4')
@@ -108,11 +98,6 @@ export function UploadPage() {
       setPartners(list)
       if (!partnerId && list.length > 0) setPartnerId(String(list[0].id))
     })
-    apiRequest<
-      Array<{ id: number; partner_id: number; file_name: string; campaign_code: string | null; row_count_preview: number; column_count: number; detected_headers: string[] }>
-    >('/api/v1/intake/ready')
-      .then(setAllReadyFiles)
-      .catch(() => setAllReadyFiles([]))
     apiRequest<RuleSetItem[]>('/api/v1/rules/rule-sets')
       .then((rs) => setRuleSets(rs.filter((r) => r.status === 'ACTIVE')))
       .catch(() => setRuleSets([]))
@@ -120,7 +105,7 @@ export function UploadPage() {
       .then((sl) => setSuppLists(sl.filter((s) => s.status === 'ACTIVE')))
       .catch(() => setSuppLists([]))
     apiRequest<
-      Array<{ id: number; campaign_code: string; name: string; product_code: string; remaining_volume: number | null; status: string }>
+      Array<{ id: number; partner_id?: number | null; campaign_code: string; name: string; product_code: string; remaining_volume: number | null; status: string }>
     >('/api/v1/campaigns')
       .then((cs) => setCampaigns(cs.filter((c) => c.status === 'ACTIVE')))
       .catch(() => setCampaigns([]))
@@ -331,188 +316,45 @@ export function UploadPage() {
     }
   }
 
-  async function handleBatchLaunch() {
-    if (batchSelectedIds.length === 0) {
-      notify('error', 'Select at least one staged intake-ready file for parallel execution')
-      return
-    }
-    setUploading(true)
-    setBatchResult(null)
-    try {
-      const fd = new FormData()
-      fd.append('intake_check_ids_json', JSON.stringify(batchSelectedIds))
-      fd.append('campaign_code', campaignCode)
-      fd.append('product_code', productCode)
-      fd.append('received_date', receivedDate)
-      fd.append('suppress_existing_customers', String(suppressExisting))
-      fd.append('suppress_prior_responders', String(suppressPrior))
-      if (selectedPipelineId) {
-        fd.append('pipeline_id', selectedPipelineId)
+  const partnerCampaigns = campaigns.filter(
+    (c) => !partnerId || c.partner_id === Number(partnerId) || c.partner_id == null,
+  )
+
+  useEffect(() => {
+    if (!partnerId) return
+    const first = campaigns.find((c) => c.partner_id === Number(partnerId))
+    if (selectedCampaignId) {
+      const stillValid = campaigns.some(
+        (c) => String(c.id) === selectedCampaignId && (c.partner_id === Number(partnerId) || c.partner_id == null),
+      )
+      if (!stillValid) {
+        setSelectedCampaignId(first ? String(first.id) : '')
+        if (first) {
+          setCampaignCode(first.campaign_code)
+          setProductCode(first.product_code)
+        }
       }
-      if (ruleMode === 'existing' && selectedRuleSetId) {
-        fd.append('rule_set_id', selectedRuleSetId)
-      }
-      const res = await apiRequest<{
-        elapsed_seconds: number
-        count: number
-        runs: Array<{ id: number; partner_id: number; file_name: string; status: string; total_in: number; total_mailable: number; total_rejected: number }>
-      }>('/api/v1/runs/batch-from-intake', { method: 'POST', body: fd })
-      setBatchResult(res)
-      notify('success', `Executed ${res.count} parallel jobs in ${res.elapsed_seconds}s`)
-    } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'Parallel batch launch failed')
-    } finally {
-      setUploading(false)
+    } else if (first && !searchParams.get('intake_id')) {
+      setSelectedCampaignId(String(first.id))
+      setCampaignCode(first.campaign_code)
+      setProductCode(first.product_code)
     }
-  }
+  }, [partnerId, campaigns])
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
-        <div>
-          <h1>Create Campaign Job</h1>
-          <p style={{ color: 'var(--color-text-secondary)', fontSize: 13, marginTop: 4 }}>
-            Run a single staged intake file or launch multiple jobs in parallel across partners
-          </p>
-        </div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <Button
-            type="button"
-            variant={runMode === 'single' ? 'primary' : 'secondary'}
-            onClick={() => setRunMode('single')}
-          >
-            Single Job
-          </Button>
-          <Button
-            type="button"
-            variant={runMode === 'batch' ? 'primary' : 'secondary'}
-            onClick={() => setRunMode('batch')}
-          >
-            Parallel Batch ({allReadyFiles.length} Ready)
-          </Button>
-        </div>
+      <div>
+        <h1>Create Campaign Job</h1>
+        <p style={{ color: 'var(--color-text-secondary)', fontSize: 13, marginTop: 4 }}>
+          Select a Partner Bank, pick a validated staged file from File Intake, review rules/suppressions, and launch your job
+        </p>
       </div>
 
       <WorkflowStepper
         currentStep={4}
-        purpose="Pick a Partner Bank, select a validated file from File Intake, verify Auto-Map column mappings if needed, and launch a Single Job or Parallel Batch. Every job executes that partner's active Pipeline Designer flowchart."
+        purpose="Pick a Partner Bank, select a validated file from File Intake, verify campaign & rule overrides if needed, and launch your job. Every job executes that partner's active Pipeline Designer flowchart in the background."
       />
 
-      {runMode === 'batch' && (
-        <Card title="Parallel Batch Execution (Multi-Job Concurrent Runner)">
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-            <p style={{ fontSize: 13, color: 'var(--color-text-secondary)' }}>
-              Select multiple staged intake-ready files (same or different partner banks) and execute them concurrently using each partner&apos;s published pipeline flowchart.
-            </p>
-            {allReadyFiles.length === 0 ? (
-              <div style={{ fontSize: 13, color: 'var(--color-text-secondary)' }}>
-                No staged intake files available yet. Go to <strong>File Intake</strong> to validate files first.
-              </div>
-            ) : (
-              <div className="mf-table-wrap">
-                <table className="mf-table">
-                  <thead>
-                    <tr>
-                      <th>Select</th>
-                      <th>Intake #</th>
-                      <th>Partner</th>
-                      <th>File</th>
-                      <th>Campaign</th>
-                      <th>Rows</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {allReadyFiles.map((rf) => {
-                      const checked = batchSelectedIds.includes(rf.id)
-                      const pName = partners.find((p) => p.id === rf.partner_id)?.code || `#${rf.partner_id}`
-                      return (
-                        <tr key={rf.id}>
-                          <td>
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              onChange={() =>
-                                setBatchSelectedIds((prev) =>
-                                  checked ? prev.filter((x) => x !== rf.id) : [...prev, rf.id],
-                                )
-                              }
-                            />
-                          </td>
-                          <td>#{rf.id}</td>
-                          <td style={{ fontWeight: 600 }}>{pName}</td>
-                          <td>{rf.file_name}</td>
-                          <td>{rf.campaign_code || campaignCode}</td>
-                          <td>{rf.row_count_preview.toLocaleString()}</td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-            <div style={{ display: 'flex', gap: 10 }}>
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={() => setBatchSelectedIds(allReadyFiles.map((f) => f.id))}
-                disabled={allReadyFiles.length === 0}
-              >
-                Select All ({allReadyFiles.length})
-              </Button>
-              <Button
-                type="button"
-                loading={uploading}
-                disabled={batchSelectedIds.length === 0}
-                onClick={handleBatchLaunch}
-              >
-                Launch {batchSelectedIds.length} Parallel Jobs
-              </Button>
-            </div>
-
-            {batchResult && (
-              <div style={{ marginTop: 8 }}>
-                <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8 }}>
-                  Completed {batchResult.count} parallel jobs in {batchResult.elapsed_seconds}s
-                </div>
-                <div className="mf-table-wrap">
-                  <table className="mf-table">
-                    <thead>
-                      <tr>
-                        <th>Job #</th>
-                        <th>File</th>
-                        <th>Status</th>
-                        <th>In</th>
-                        <th>Mailable</th>
-                        <th>Rejected</th>
-                        <th>Action</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {batchResult.runs.map((r) => (
-                        <tr key={r.id}>
-                          <td style={{ fontWeight: 700 }}>#{r.id}</td>
-                          <td>{r.file_name}</td>
-                          <td><StatusBadge status={r.status} /></td>
-                          <td>{r.total_in.toLocaleString()}</td>
-                          <td style={{ color: 'var(--color-success)', fontWeight: 600 }}>{r.total_mailable.toLocaleString()}</td>
-                          <td style={{ color: 'var(--color-danger)', fontWeight: 600 }}>{r.total_rejected.toLocaleString()}</td>
-                          <td>
-                            <Button size="sm" variant="secondary" onClick={() => navigate(`/runs/${r.id}`)}>
-                              Inspect Job →
-                            </Button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            )}
-          </div>
-        </Card>
-      )}
-
-      {runMode === 'single' && (
       <form onSubmit={handleUpload} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(400px, 1fr))', gap: 24, alignItems: 'start' }}>
         <Card title="1. Job Setup: Partner, File &amp; Pipeline">
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
@@ -626,7 +468,7 @@ export function UploadPage() {
               }}
             >
               <option value="">Custom / Ad-hoc Campaign Code</option>
-              {campaigns.map((c) => (
+              {partnerCampaigns.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.campaign_code} — {c.name} ({c.product_code}
                   {c.remaining_volume !== null ? `, ${c.remaining_volume.toLocaleString()} left` : ''})
@@ -1063,7 +905,6 @@ export function UploadPage() {
           </div>
         </Card>
       </form>
-      )}
     </div>
   )
 }

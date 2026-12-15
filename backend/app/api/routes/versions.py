@@ -7,8 +7,11 @@ from app.models.rules import RuleSet, RuleSetStatusEnum, ToleranceRule
 from app.models.run import Run
 from app.models.suppression import SuppressionEntry, SuppressionList, SuppressionStatusEnum
 from app.models.user import RoleEnum, User
-from app.models.widgets import ArchivedVersionRecord, PartnerPipeline, WidgetStatusEnum
+from app.models.widgets import ArchivedVersionRecord, PartnerPipeline, WidgetDefinition, WidgetStatusEnum
 from app.services.audit_service import log_audit_event
+from app.services.widget_service import CANONICAL_WIDGETS
+
+_CANONICAL_WIDGET_KEYS = {w["key"] for w in CANONICAL_WIDGETS}
 
 router = APIRouter(prefix="/api/v1/versions", tags=["versions-archive"])
 
@@ -40,6 +43,13 @@ def list_versions_catalog(
 
     sq = db.query(SuppressionList)
     supp_lists = sq.order_by(SuppressionList.id.desc()).all()
+
+    custom_widgets = (
+        db.query(WidgetDefinition)
+        .filter(WidgetDefinition.key.notin_(_CANONICAL_WIDGET_KEYS))
+        .order_by(WidgetDefinition.id.desc())
+        .all()
+    )
 
     items: list[dict[str, object]] = []
     for p in pipelines:
@@ -100,6 +110,27 @@ def list_versions_catalog(
                 },
             }
         )
+    for cw in custom_widgets:
+        items.append(
+            {
+                "entity_type": "widget",
+                "entity_id": cw.id,
+                "partner_id": None,
+                "name": cw.name,
+                "version": cw.version,
+                "status": cw.status.value,
+                "created_at": cw.created_at.isoformat() if cw.created_at else None,
+                "summary": f"Stage {cw.stage_number} · {cw.execution_mode.value} · {cw.key}",
+                "details": {
+                    "key": cw.key,
+                    "stage_number": cw.stage_number,
+                    "stage_name": cw.stage_name,
+                    "execution_mode": cw.execution_mode.value,
+                    "description": cw.description,
+                    "custom_code": cw.custom_code,
+                },
+            }
+        )
 
     logs = db.query(ArchivedVersionRecord).order_by(ArchivedVersionRecord.id.desc()).limit(50).all()
     return {
@@ -153,8 +184,17 @@ def archive_version(
         obj.status = SuppressionStatusEnum.ARCHIVED
         snap = {"list_type": str(obj.list_type), "product_code": obj.product_code, "record_count": obj.record_count}
         pid, name, ver = None, obj.name, obj.version
+    elif entity_type == "widget":
+        obj = db.query(WidgetDefinition).filter(WidgetDefinition.id == entity_id).first()
+        if not obj:
+            raise HTTPException(status_code=404, detail="Custom widget not found")
+        if obj.key in _CANONICAL_WIDGET_KEYS:
+            raise HTTPException(status_code=400, detail="Canonical built-in widgets cannot be archived")
+        obj.status = WidgetStatusEnum.ARCHIVED
+        snap = {"key": obj.key, "stage_number": obj.stage_number, "execution_mode": obj.execution_mode.value, "custom_code": obj.custom_code}
+        pid, name, ver = None, obj.name, obj.version
     else:
-        raise HTTPException(status_code=400, detail="Invalid entity_type; expected pipeline, rule_set, or suppression_list")
+        raise HTTPException(status_code=400, detail="Invalid entity_type; expected pipeline, rule_set, suppression_list, or widget")
 
     db.add(
         ArchivedVersionRecord(
@@ -221,6 +261,17 @@ def delete_archived_version(
         db.query(Run).filter(Run.job_suppression_list_id == entity_id).update({"job_suppression_list_id": None})
         db.query(SuppressionEntry).filter(SuppressionEntry.list_id == entity_id).delete()
         snap = {"list_type": str(obj.list_type), "product_code": obj.product_code, "record_count": obj.record_count}
+        pid, name, ver = None, obj.name, obj.version
+        db.delete(obj)
+    elif entity_type == "widget":
+        obj = db.query(WidgetDefinition).filter(WidgetDefinition.id == entity_id).first()
+        if not obj:
+            raise HTTPException(status_code=404, detail="Custom widget not found")
+        if obj.key in _CANONICAL_WIDGET_KEYS:
+            raise HTTPException(status_code=400, detail="Canonical built-in widgets cannot be deleted")
+        if obj.status != WidgetStatusEnum.ARCHIVED:
+            raise HTTPException(status_code=400, detail="Only ARCHIVED custom widgets can be deleted. Archive it first.")
+        snap = {"key": obj.key, "stage_number": obj.stage_number, "execution_mode": obj.execution_mode.value, "custom_code": obj.custom_code}
         pid, name, ver = None, obj.name, obj.version
         db.delete(obj)
     else:
