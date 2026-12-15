@@ -33,6 +33,9 @@ interface RunDetail {
   total_in: number
   total_mailable: number
   total_rejected: number
+  pipeline_id?: number | null
+  pipeline_name?: string | null
+  has_seed_decoy_qa?: boolean
   step_metrics: StepMetric[]
 }
 
@@ -208,6 +211,9 @@ export function RunDetailPage() {
           </div>
           <p style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginTop: 4 }}>
             Campaign: {run.campaign_code} · Product: {run.product_code} · Received: {run.received_date}
+            {(run.pipeline_name || run.pipeline_id) && (
+              <> · Pipeline: <strong>{run.pipeline_name || `#${run.pipeline_id}`}</strong></>
+            )}
           </p>
         </div>
 
@@ -241,6 +247,14 @@ export function RunDetailPage() {
               onClick={() => downloadFile(`/api/v1/runs/${run.id}/download/certificate`, `marketflow_certificate_job_${run.id}.pdf`)}
             >
               <Download size={15} /> Download PDF Certificate
+            </Button>
+          )}
+          {run.has_seed_decoy_qa && (
+            <Button
+              variant="secondary"
+              onClick={() => downloadFile(`/api/v1/runs/${run.id}/download/seed-decoy-qa.pdf`, `seed_decoy_qa_job_${run.id}.pdf`)}
+            >
+              <Download size={15} /> Seed &amp; Decoy QA PDF
             </Button>
           )}
           {run.status === 'COMPLETED' && (

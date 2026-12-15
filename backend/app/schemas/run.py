@@ -42,6 +42,9 @@ class RunResponse(BaseModel):
     total_rejected: int
     rule_set_id: int | None
     layout_id: int | None
+    pipeline_id: int | None = None
+    pipeline_name: str | None = None
+    has_seed_decoy_qa: bool = False
     suppress_existing_customers: bool = True
     suppress_prior_responders: bool = True
     job_suppression_list_id: int | None = None
