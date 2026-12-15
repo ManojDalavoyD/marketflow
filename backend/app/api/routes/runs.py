@@ -21,7 +21,7 @@ from app.models.suppression import (
     SuppressionStatusEnum,
 )
 from app.models.user import RoleEnum, User
-from app.models.widgets import IntakeCheck, IntakeCheckStatusEnum
+from app.models.widgets import IntakeCheck, IntakeCheckStatusEnum, PartnerPipeline
 from app.schemas.run import RunResponse, RunReviewAction
 from app.services.certificate_service import generate_run_certificate_pdf
 from app.services.rules_service import DEFAULT_RULE_CONFIG
@@ -500,7 +500,15 @@ def list_runs(
         query = query.filter(Run.partner_id.in_(allowed))
     if partner_id is not None:
         query = query.filter(Run.partner_id == partner_id)
-    return query.order_by(Run.id.desc()).all()
+    runs = query.order_by(Run.id.desc()).all()
+    pipe_ids = {r.pipeline_id for r in runs if r.pipeline_id is not None}
+    pipe_names: dict[int, str] = {}
+    if pipe_ids:
+        for p in db.query(PartnerPipeline).filter(PartnerPipeline.id.in_(pipe_ids)).all():
+            pipe_names[p.id] = f"{p.name} (v{p.version})"
+    for r in runs:
+        setattr(r, "pipeline_name", pipe_names.get(r.pipeline_id) if r.pipeline_id else None)
+    return runs
 
 
 @router.get("/{run_id}", response_model=RunResponse)
@@ -516,6 +524,17 @@ def get_run_detail(
     if run is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run not found")
     check_partner_access(current_user, run.partner_id)
+    if run.pipeline_id is not None:
+        pipe = db.query(PartnerPipeline).filter(PartnerPipeline.id == run.pipeline_id).first()
+        if pipe is not None:
+            setattr(run, "pipeline_name", f"{pipe.name} (v{pipe.version})")
+    store = get_storage_backend()
+    settings = get_settings()
+    setattr(
+        run,
+        "has_seed_decoy_qa",
+        store.exists(settings.s3_bucket_outputs, f"runs/run_{run.id}/seed_decoy_qa_report.pdf"),
+    )
     return run
 
 

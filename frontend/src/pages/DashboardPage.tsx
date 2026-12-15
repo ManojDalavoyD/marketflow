@@ -17,6 +17,8 @@ export interface RunItem {
   total_in: number
   total_mailable: number
   total_rejected: number
+  pipeline_id?: number | null
+  pipeline_name?: string | null
   created_at: string
 }
 
@@ -300,6 +302,9 @@ export function DashboardPage() {
                       </div>
                       <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', marginTop: 2 }}>
                         {r.campaign_code} · Stage: {r.current_step}
+                        {(r.pipeline_name || r.pipeline_id) && (
+                          <> · Pipeline: <strong>{r.pipeline_name || `#${r.pipeline_id}`}</strong></>
+                        )}
                       </div>
                     </div>
                     <StatusBadge status={r.status} />
