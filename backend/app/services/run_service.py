@@ -861,8 +861,23 @@ def execute_pipeline_for_run(
         )
         _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "intake", df)
 
-    # Step 2: Validation
-    if resumed_order < 2:
+    # Steps 2..6: Execute in 100% visual flowchart order when PartnerPipeline.nodes_json is present
+    _fuzzy_repaired_pending = 0
+    _supp_initialized = False
+    _supp_in_cnt = 0
+    _supp_reasons_acc: dict[str, int] = {}
+    _supp_recorded = False
+    _eff_existing = True
+    _eff_prior = True
+    _extra_member_keys: set[str] = set()
+    _split_strategy = str(
+        enabled_widgets.get("prospect_member_split", {}).get("split_strategy") or "SUPPRESS_MEMBERS_BY_PRODUCT"
+    ).upper()
+
+    def _run_validation_node(seq_order: int) -> bool:
+        nonlocal df, tolerances
+        if resumed_order >= seq_order:
+            return False
         in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
         if _widget_on("client_rules"):
             val_cfg = dict(cfg.get("validation", {}))
@@ -913,7 +928,7 @@ def execute_pipeline_for_run(
             db,
             run=run,
             step_name="validation",
-            step_order=2,
+            step_order=seq_order,
             in_count=in_cnt,
             passed_count=in_cnt - rej_cnt,
             changed_count=0,
@@ -922,11 +937,25 @@ def execute_pipeline_for_run(
             tolerances=tolerances,
             override_stop=override_stop,
         ):
-            return _pause_for_review(db, run, "validation", actor, df=df)
+            return True
         _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "validation", df)
+        return False
 
-    # Step 3: Standardisation & Simulated CASS
-    if resumed_order < 3:
+    def _run_fuzzy_repair_node() -> None:
+        nonlocal df, _fuzzy_repaired_pending
+        if bool(enabled_widgets and "ai_fuzzy_address_repair" in enabled_widgets):
+            fz_cfg = enabled_widgets.get("ai_fuzzy_address_repair", {})
+            df, repaired = repair_addresses_fuzzy_cass(
+                df,
+                min_similarity=float(fz_cfg.get("min_similarity", 0.80) or 0.80),
+                repair_city_also=bool(fz_cfg.get("repair_city_also", True)),
+            )
+            _fuzzy_repaired_pending += repaired
+
+    def _run_cass_node(seq_order: int) -> bool:
+        nonlocal df, tolerances, _fuzzy_repaired_pending
+        if resumed_order >= seq_order:
+            return False
         in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
         if _widget_on("address_hygiene"):
             addr_ref_df = _load_active_address_ref_df(db)
@@ -953,16 +982,9 @@ def execute_pipeline_for_run(
                             stop_pct=stop_cass,
                         )
                     ]
-            fuzzy_repaired = 0
-            if bool(enabled_widgets and "ai_fuzzy_address_repair" in enabled_widgets):
-                fz_cfg = enabled_widgets.get("ai_fuzzy_address_repair", {})
-                df, fuzzy_repaired = repair_addresses_fuzzy_cass(
-                    df,
-                    min_similarity=float(fz_cfg.get("min_similarity", 0.80) or 0.80),
-                    repair_city_also=bool(fz_cfg.get("repair_city_also", True)),
-                )
             df, cass_reasons, std_changed = step_standardise_and_cass(df, addr_ref_df, postal_cfg)
-            std_changed += fuzzy_repaired
+            std_changed += _fuzzy_repaired_pending
+            _fuzzy_repaired_pending = 0
         else:
             cass_reasons, std_changed = {}, 0
         df, cw3_reasons = _run_custom_widgets_for_stage(
@@ -975,7 +997,7 @@ def execute_pipeline_for_run(
             db,
             run=run,
             step_name="postal_cass",
-            step_order=3,
+            step_order=seq_order,
             in_count=in_cnt,
             passed_count=in_cnt - rej_cnt,
             changed_count=std_changed,
@@ -984,11 +1006,14 @@ def execute_pipeline_for_run(
             tolerances=tolerances,
             override_stop=override_stop,
         ):
-            return _pause_for_review(db, run, "postal_cass", actor, df=df)
+            return True
         _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "postal_cass", df)
+        return False
 
-    # Step 4: Simulated NCOA (Movers)
-    if resumed_order < 4:
+    def _run_ncoa_node(seq_order: int) -> bool:
+        nonlocal df
+        if resumed_order >= seq_order:
+            return False
         in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
         if _widget_on("post_hygiene_audit"):
             movers_ref_df = _load_active_movers_ref_df(db)
@@ -1014,7 +1039,7 @@ def execute_pipeline_for_run(
             db,
             run=run,
             step_name="postal_ncoa",
-            step_order=4,
+            step_order=seq_order,
             in_count=in_cnt,
             passed_count=in_cnt - cw4_rej,
             changed_count=moved_cnt,
@@ -1023,254 +1048,241 @@ def execute_pipeline_for_run(
             tolerances=tolerances,
             override_stop=override_stop,
         ):
-            return _pause_for_review(db, run, "postal_ncoa", actor, df=df)
+            return True
         _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "postal_ncoa", df)
+        return False
 
-    # Universe Assembly: Merge LBG CRM clients who do NOT hold the current campaign product
-    if resumed_order < 5 and _widget_on("universe_assembly"):
+    def _run_universe_assembly_node() -> None:
+        nonlocal df
+        if not _widget_on("universe_assembly"):
+            return
         w_ua = enabled_widgets.get("universe_assembly", {})
-        if bool(w_ua.get("include_non_product_clients", False)):
-            from app.models.suppression import CrmCustomerFeed, SuppressionListTypeEnum
+        if not bool(w_ua.get("include_non_product_clients", False)):
+            return
+        from app.models.suppression import CrmCustomerFeed, SuppressionListTypeEnum
 
-            max_append = max(0, int(w_ua.get("max_crm_append") or 100))
-            if max_append > 0:
-                crm_candidates = (
-                    db.query(CrmCustomerFeed)
-                    .filter(
-                        CrmCustomerFeed.list_type == SuppressionListTypeEnum.EXISTING_CUSTOMER,
-                        CrmCustomerFeed.product_code.is_not(None),
-                        CrmCustomerFeed.product_code != run.product_code,
-                    )
-                    .limit(max_append)
-                    .all()
-                )
-                existing_keys = {
-                    f"{str(r.get('std_last_name') or '').upper()}|{str(r.get('std_first_name') or '').upper()}|{str(r.get('std_address_line_1') or '').upper()}|{str(r.get('zip5') or '')}"
-                    for r in df.select(["std_last_name", "std_first_name", "std_address_line_1", "zip5"]).iter_rows(named=True)
-                }
-                next_row_id = (int(df["source_row_id"].max()) if df.height > 0 else 0) + 1
-                append_rows: list[dict[str, Any]] = []
-                for cm in crm_candidates:
-                    mk = f"{cm.std_last_name}|{cm.std_first_name}|{cm.std_address_line_1}|{cm.zip5}"
-                    if mk in existing_keys:
-                        continue
-                    existing_keys.add(mk)
-                    append_rows.append(
-                        {
-                            "source_row_id": next_row_id,
-                            "external_customer_id": f"CRM-{cm.id}",
-                            "first_name": cm.std_first_name,
-                            "last_name": cm.std_last_name,
-                            "address_line_1": cm.std_address_line_1,
-                            "std_first_name": cm.std_first_name,
-                            "std_last_name": cm.std_last_name,
-                            "std_address_line_1": cm.std_address_line_1,
-                            "std_city": "",
-                            "std_state": "",
-                            "zip5": cm.zip5,
-                            "zip4": None,
-                            "dpv_status": "confirmed",
-                            "ncoa_updated": False,
-                            "_effective_age": 40,
-                            "_status": "ACTIVE",
-                            "_reason_code": None,
-                        }
-                    )
-                    next_row_id += 1
-                if append_rows:
-                    df = pl.concat([df, pl.DataFrame(append_rows)], how="diagonal_relaxed")
-
-    # Steps 5 & 6: Execute Deduplication and Suppression in visual flowchart order
-    dedupe_vis_order = node_order_map.get("deduplication", 999)
-    supp_vis_orders = [
-        node_order_map[k]
-        for k in ("member_match", "prospect_member_split", "global_drops", "state_filter", "client_suppression")
-        if k in node_order_map
-    ]
-    supp_vis_order = min(supp_vis_orders) if supp_vis_orders else 999
-    stage_5_6_order = (
-        ["suppression", "deduplication"]
-        if (active_pipe is not None and supp_vis_order < dedupe_vis_order)
-        else ["deduplication", "suppression"]
-    )
-
-    for _dyn_step_order, _dyn_stage in enumerate(stage_5_6_order, start=5):
-        if resumed_order >= _dyn_step_order:
-            continue
-        if _dyn_stage == "deduplication":
-            in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-            if _widget_on("deduplication"):
-                dedupe_cfg = cfg.get("deduplication", {})
-                w_dedupe = enabled_widgets.get("deduplication", {})
-                dedupe_level = dedupe_cfg.get(
-                    "level",
-                    w_dedupe.get("dedupe_level") or ("household" if w_dedupe.get("household_mode", True) else "individual"),
-                )
-                match_key_preset = dedupe_cfg.get("match_key_preset", w_dedupe.get("match_key_preset", "strict"))
-                survivorship = dedupe_cfg.get("survivorship", w_dedupe.get("survivorship", "most_recent_then_most_complete"))
-                if (
-                    "dedupe_stop_pct" in w_dedupe
-                    and w_dedupe["dedupe_stop_pct"] is not None
-                    and not any(getattr(t, "step_name", None) == "deduplication" for t in tolerances)
-                ):
-                    from types import SimpleNamespace
-
-                    stop_ded = float(w_dedupe["dedupe_stop_pct"])
-                    tolerances = list(tolerances) + [
-                        SimpleNamespace(
-                            step_name="deduplication",
-                            metric_name="rejected_pct",
-                            warn_pct=max(0.0, stop_ded * 0.7),
-                            stop_pct=stop_ded,
-                        )
-                    ]
-                df, dedupe_reasons = step_deduplicate(
-                    df,
-                    level=dedupe_level,
-                    match_key_preset=match_key_preset,
-                    survivorship=survivorship,
-                )
-            else:
-                dedupe_reasons = {}
-            df, cw5_reasons = _run_custom_widgets_for_stage(
-                db, df=df, stage_num=5, custom_by_stage=custom_by_stage, enabled_widgets=enabled_widgets, csi_flags=csi_flags, run=run
+        max_append = max(0, int(w_ua.get("max_crm_append") or 100))
+        if max_append <= 0:
+            return
+        crm_candidates = (
+            db.query(CrmCustomerFeed)
+            .filter(
+                CrmCustomerFeed.list_type == SuppressionListTypeEnum.EXISTING_CUSTOMER,
+                CrmCustomerFeed.product_code.is_not(None),
+                CrmCustomerFeed.product_code != run.product_code,
             )
-            for k, v in cw5_reasons.items():
-                dedupe_reasons[k] = dedupe_reasons.get(k, 0) + v
-            rej_cnt = sum(dedupe_reasons.values())
-            if _record_step_metric(
-                db,
-                run=run,
-                step_name="deduplication",
-                step_order=_dyn_step_order,
-                in_count=in_cnt,
-                passed_count=in_cnt - rej_cnt,
-                changed_count=0,
-                rejected_count=rej_cnt,
-                reason_counts=dedupe_reasons,
-                tolerances=tolerances,
-                override_stop=override_stop,
-            ):
-                return _pause_for_review(db, run, "deduplication", actor, df=df)
-            _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "deduplication", df)
-            continue
+            .limit(max_append)
+            .all()
+        )
+        existing_keys = {
+            f"{str(r.get('std_last_name') or '').upper()}|{str(r.get('std_first_name') or '').upper()}|{str(r.get('std_address_line_1') or '').upper()}|{str(r.get('zip5') or '')}"
+            for r in df.select(["std_last_name", "std_first_name", "std_address_line_1", "zip5"]).iter_rows(named=True)
+        }
+        next_row_id = (int(df["source_row_id"].max()) if df.height > 0 else 0) + 1
+        append_rows: list[dict[str, Any]] = []
+        for cm in crm_candidates:
+            mk = f"{cm.std_last_name}|{cm.std_first_name}|{cm.std_address_line_1}|{cm.zip5}"
+            if mk in existing_keys:
+                continue
+            existing_keys.add(mk)
+            append_rows.append(
+                {
+                    "source_row_id": next_row_id,
+                    "external_customer_id": f"CRM-{cm.id}",
+                    "first_name": cm.std_first_name,
+                    "last_name": cm.std_last_name,
+                    "address_line_1": cm.std_address_line_1,
+                    "std_first_name": cm.std_first_name,
+                    "std_last_name": cm.std_last_name,
+                    "std_address_line_1": cm.std_address_line_1,
+                    "std_city": "",
+                    "std_state": "",
+                    "zip5": cm.zip5,
+                    "zip4": None,
+                    "dpv_status": "confirmed",
+                    "ncoa_updated": False,
+                    "_effective_age": 40,
+                    "_status": "ACTIVE",
+                    "_reason_code": None,
+                }
+            )
+            next_row_id += 1
+        if append_rows:
+            df = pl.concat([df, pl.DataFrame(append_rows)], how="diagonal_relaxed")
 
-        # Suppression & Member Match / Split
+    def _run_dedupe_node(seq_order: int) -> bool:
+        nonlocal df, tolerances
+        if resumed_order >= seq_order:
+            return False
         in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
-        w_client_supp = enabled_widgets.get("client_suppression", {})
-        if (
-            "suppression_stop_pct" in w_client_supp
-            and w_client_supp["suppression_stop_pct"] is not None
-            and not any(getattr(t, "step_name", None) == "suppression" for t in tolerances)
+        if _widget_on("deduplication"):
+            dedupe_cfg = cfg.get("deduplication", {})
+            w_dedupe = enabled_widgets.get("deduplication", {})
+            dedupe_level = dedupe_cfg.get(
+                "level",
+                w_dedupe.get("dedupe_level") or ("household" if w_dedupe.get("household_mode", True) else "individual"),
+            )
+            match_key_preset = dedupe_cfg.get("match_key_preset", w_dedupe.get("match_key_preset", "strict"))
+            survivorship = dedupe_cfg.get("survivorship", w_dedupe.get("survivorship", "most_recent_then_most_complete"))
+            if (
+                "dedupe_stop_pct" in w_dedupe
+                and w_dedupe["dedupe_stop_pct"] is not None
+                and not any(getattr(t, "step_name", None) == "deduplication" for t in tolerances)
+            ):
+                from types import SimpleNamespace
+
+                stop_ded = float(w_dedupe["dedupe_stop_pct"])
+                tolerances = list(tolerances) + [
+                    SimpleNamespace(
+                        step_name="deduplication",
+                        metric_name="rejected_pct",
+                        warn_pct=max(0.0, stop_ded * 0.7),
+                        stop_pct=stop_ded,
+                    )
+                ]
+            df, dedupe_reasons = step_deduplicate(
+                df,
+                level=dedupe_level,
+                match_key_preset=match_key_preset,
+                survivorship=survivorship,
+            )
+        else:
+            dedupe_reasons = {}
+        df, cw5_reasons = _run_custom_widgets_for_stage(
+            db, df=df, stage_num=5, custom_by_stage=custom_by_stage, enabled_widgets=enabled_widgets, csi_flags=csi_flags, run=run
+        )
+        for k, v in cw5_reasons.items():
+            dedupe_reasons[k] = dedupe_reasons.get(k, 0) + v
+        rej_cnt = sum(dedupe_reasons.values())
+        if _record_step_metric(
+            db,
+            run=run,
+            step_name="deduplication",
+            step_order=seq_order,
+            in_count=in_cnt,
+            passed_count=in_cnt - rej_cnt,
+            changed_count=0,
+            rejected_count=rej_cnt,
+            reason_counts=dedupe_reasons,
+            tolerances=tolerances,
+            override_stop=override_stop,
         ):
-            from types import SimpleNamespace
+            return True
+        _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "deduplication", df)
+        return False
 
-            stop_supp = float(w_client_supp["suppression_stop_pct"])
-            tolerances = list(tolerances) + [
-                SimpleNamespace(
-                    step_name="suppression",
-                    metric_name="rejected_pct",
-                    warn_pct=max(0.0, stop_supp * 0.7),
-                    stop_pct=stop_supp,
-                )
-            ]
-
-        eff_existing = (
+    def _init_supp_if_needed() -> None:
+        nonlocal _supp_initialized, _supp_in_cnt, _eff_existing, _eff_prior
+        if _supp_initialized:
+            return
+        _supp_initialized = True
+        _supp_in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
+        w_client_supp = enabled_widgets.get("client_suppression", {})
+        _eff_existing = (
             run.suppress_existing_customers
             and _widget_on("client_suppression")
             and bool(w_client_supp.get("suppress_existing_customers", True))
         )
-        eff_prior = (
+        _eff_prior = (
             run.suppress_prior_responders
             and _widget_on("client_suppression")
             and bool(w_client_supp.get("suppress_prior_responders", True))
         )
-        # Stage 4: Member Match & Prospect/Member Split against LBG CRM (crm_customer_feed)
-        split_strategy = str(
-            enabled_widgets.get("prospect_member_split", {}).get("split_strategy") or "SUPPRESS_MEMBERS_BY_PRODUCT"
-        ).upper()
-        extra_member_keys: set[str] = set()
-        if _widget_on("member_match"):
-            from app.models.suppression import CrmCustomerFeed, SuppressionListTypeEnum
 
-            mm_mode = str(enabled_widgets.get("member_match", {}).get("match_mode") or "NAME_ADDR_ZIP5").upper()
-            crm_members = (
-                db.query(CrmCustomerFeed)
-                .filter(CrmCustomerFeed.list_type == SuppressionListTypeEnum.EXISTING_CUSTOMER)
-                .all()
-            )
-            member_keys: set[str] = set()
-            for cm in crm_members:
-                if split_strategy == "SUPPRESS_MEMBERS_BY_PRODUCT" and cm.product_code and cm.product_code != run.product_code:
-                    continue
-                if mm_mode == "NAME_ONLY_ZIP5":
-                    member_keys.add(f"{cm.std_last_name}|{cm.std_first_name}|{cm.zip5}")
-                elif mm_mode == "ADDR_ZIP5":
-                    member_keys.add(f"{cm.std_address_line_1}|{cm.zip5}")
-                else:
-                    member_keys.add(f"{cm.std_last_name}|{cm.std_first_name}|{cm.std_address_line_1}|{cm.zip5}")
+    def _run_member_match_node() -> None:
+        nonlocal df
+        _init_supp_if_needed()
+        if not _widget_on("member_match"):
+            return
+        from app.models.suppression import CrmCustomerFeed, SuppressionListTypeEnum
 
+        mm_mode = str(enabled_widgets.get("member_match", {}).get("match_mode") or "NAME_ADDR_ZIP5").upper()
+        crm_members = (
+            db.query(CrmCustomerFeed)
+            .filter(CrmCustomerFeed.list_type == SuppressionListTypeEnum.EXISTING_CUSTOMER)
+            .all()
+        )
+        member_keys: set[str] = set()
+        for cm in crm_members:
+            if _split_strategy == "SUPPRESS_MEMBERS_BY_PRODUCT" and cm.product_code and cm.product_code != run.product_code:
+                continue
             if mm_mode == "NAME_ONLY_ZIP5":
-                df = df.with_columns(
-                    pl.concat_str([pl.col("std_last_name"), pl.col("std_first_name"), pl.col("zip5")], separator="|")
-                    .is_in(list(member_keys))
-                    .alias("is_existing_member")
-                )
+                member_keys.add(f"{cm.std_last_name}|{cm.std_first_name}|{cm.zip5}")
             elif mm_mode == "ADDR_ZIP5":
-                df = df.with_columns(
-                    pl.concat_str([pl.col("std_address_line_1"), pl.col("zip5")], separator="|")
-                    .is_in(list(member_keys))
-                    .alias("is_existing_member")
-                )
+                member_keys.add(f"{cm.std_address_line_1}|{cm.zip5}")
             else:
-                df = df.with_columns(
-                    pl.concat_str(
-                        [pl.col("std_last_name"), pl.col("std_first_name"), pl.col("std_address_line_1"), pl.col("zip5")],
-                        separator="|",
-                    )
-                    .is_in(list(member_keys))
-                    .alias("is_existing_member")
-                )
-            if _widget_on("prospect_member_split"):
-                df = df.with_columns(
-                    pl.when(pl.col("is_existing_member"))
-                    .then(pl.lit("MEMBER"))
-                    .otherwise(pl.lit("PROSPECT"))
-                    .alias("customer_stream")
-                )
-                if split_strategy == "KEEP_BOTH_STREAMS":
-                    eff_existing = False
-                elif split_strategy == "PROSPECTS_ONLY":
-                    eff_existing = True
-                    for row in df.filter(pl.col("is_existing_member")).select(
-                        ["std_last_name", "std_first_name", "std_address_line_1", "zip5"]
-                    ).iter_rows():
-                        extra_member_keys.add(f"{row[0]}|{row[1]}|{row[2]}|{row[3]}")
+                member_keys.add(f"{cm.std_last_name}|{cm.std_first_name}|{cm.std_address_line_1}|{cm.zip5}")
 
-        preset_supp_id = w_client_supp.get("preset_suppression_list_id")
-        eff_supp_ids = list(run.job_suppression_list_ids or [])
-        if preset_supp_id and int(preset_supp_id) not in eff_supp_ids:
-            eff_supp_ids.append(int(preset_supp_id))
+        if mm_mode == "NAME_ONLY_ZIP5":
+            df = df.with_columns(
+                pl.concat_str([pl.col("std_last_name"), pl.col("std_first_name"), pl.col("zip5")], separator="|")
+                .is_in(list(member_keys))
+                .alias("is_existing_member")
+            )
+        elif mm_mode == "ADDR_ZIP5":
+            df = df.with_columns(
+                pl.concat_str([pl.col("std_address_line_1"), pl.col("zip5")], separator="|")
+                .is_in(list(member_keys))
+                .alias("is_existing_member")
+            )
+        else:
+            df = df.with_columns(
+                pl.concat_str(
+                    [pl.col("std_last_name"), pl.col("std_first_name"), pl.col("std_address_line_1"), pl.col("zip5")],
+                    separator="|",
+                )
+                .is_in(list(member_keys))
+                .alias("is_existing_member")
+            )
 
+    def _run_prospect_split_node() -> None:
+        nonlocal df, _eff_existing
+        _init_supp_if_needed()
+        if not _widget_on("prospect_member_split") or "is_existing_member" not in df.columns:
+            return
+        df = df.with_columns(
+            pl.when(pl.col("is_existing_member"))
+            .then(pl.lit("MEMBER"))
+            .otherwise(pl.lit("PROSPECT"))
+            .alias("customer_stream")
+        )
+        if _split_strategy == "KEEP_BOTH_STREAMS":
+            _eff_existing = False
+        elif _split_strategy == "PROSPECTS_ONLY":
+            _eff_existing = True
+            for row in df.filter(pl.col("is_existing_member")).select(
+                ["std_last_name", "std_first_name", "std_address_line_1", "zip5"]
+            ).iter_rows():
+                _extra_member_keys.add(f"{row[0]}|{row[1]}|{row[2]}|{row[3]}")
+
+    def _run_global_drops_node() -> None:
+        nonlocal df
+        _init_supp_if_needed()
+        if not _widget_on("global_drops"):
+            return
         supp_map = _load_active_suppression_map(
             db,
             product_code=run.product_code,
-            suppress_existing_customers=eff_existing,
-            suppress_prior_responders=eff_prior,
-            job_suppression_list_id=run.job_suppression_list_id,
-            job_suppression_list_ids=eff_supp_ids,
+            suppress_existing_customers=False,
+            suppress_prior_responders=False,
+            job_suppression_list_id=None,
+            job_suppression_list_ids=[],
         )
-        for mk in extra_member_keys:
-            supp_map.setdefault(mk, "SUPP_EXISTING_CUSTOMER")
-        if not _widget_on("global_drops"):
-            supp_map = {k: v for k, v in supp_map.items() if v not in ("SUPP_DO_NOT_MAIL", "SUPP_DECEASED")}
-        else:
-            w_glob = enabled_widgets.get("global_drops", {})
-            if w_glob.get("drop_do_not_mail") is False:
-                supp_map = {k: v for k, v in supp_map.items() if v != "SUPP_DO_NOT_MAIL"}
-            if w_glob.get("drop_deceased") is False:
-                supp_map = {k: v for k, v in supp_map.items() if v != "SUPP_DECEASED"}
+        w_glob = enabled_widgets.get("global_drops", {})
+        allowed_reasons = set()
+        if w_glob.get("drop_do_not_mail", True) is not False:
+            allowed_reasons.add("SUPP_DO_NOT_MAIL")
+        if w_glob.get("drop_deceased", True) is not False:
+            allowed_reasons.add("SUPP_DECEASED")
+        supp_map = {k: v for k, v in supp_map.items() if v in allowed_reasons}
+        if supp_map:
+            df, r_map = step_suppress(df, supp_map, set())
+            for k, v in r_map.items():
+                _supp_reasons_acc[k] = _supp_reasons_acc.get(k, 0) + v
 
+    def _run_state_filter_node() -> None:
+        nonlocal df
+        _init_supp_if_needed()
         excl_states = _load_excluded_states(db, run.product_code, run.received_date)
         all_us_states = {
             "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID",
@@ -1289,11 +1301,50 @@ def execute_pipeline_for_run(
                 if csi_states:
                     mode = str(csi_flags.get("STATE_FILTER_MODE") or "EXCLUDE").upper()
                     excl_states = excl_states | ((all_us_states - csi_states) if mode == "INCLUDE_ONLY" else csi_states)
+        if campaign is not None and campaign.allowed_states:
+            allowed_set = {s.upper().strip() for s in campaign.allowed_states}
+            excl_states = excl_states | (all_us_states - allowed_set)
+        if excl_states:
+            df, r_map = step_suppress(df, {}, excl_states)
+            for k, v in r_map.items():
+                _supp_reasons_acc[k] = _supp_reasons_acc.get(k, 0) + v
+
+    def _run_client_suppression_node() -> None:
+        nonlocal df, tolerances
+        _init_supp_if_needed()
+        w_client_supp = enabled_widgets.get("client_suppression", {})
+        if (
+            "suppression_stop_pct" in w_client_supp
+            and w_client_supp["suppression_stop_pct"] is not None
+            and not any(getattr(t, "step_name", None) == "suppression" for t in tolerances)
+        ):
+            from types import SimpleNamespace
+
+            stop_supp = float(w_client_supp["suppression_stop_pct"])
+            tolerances = list(tolerances) + [
+                SimpleNamespace(
+                    step_name="suppression",
+                    metric_name="rejected_pct",
+                    warn_pct=max(0.0, stop_supp * 0.7),
+                    stop_pct=stop_supp,
+                )
+            ]
+        preset_supp_id = w_client_supp.get("preset_suppression_list_id")
+        eff_supp_ids = list(run.job_suppression_list_ids or [])
+        if preset_supp_id and int(preset_supp_id) not in eff_supp_ids:
+            eff_supp_ids.append(int(preset_supp_id))
+        supp_map = _load_active_suppression_map(
+            db,
+            product_code=run.product_code,
+            suppress_existing_customers=_eff_existing,
+            suppress_prior_responders=_eff_prior,
+            job_suppression_list_id=run.job_suppression_list_id,
+            job_suppression_list_ids=eff_supp_ids,
+        )
+        supp_map = {k: v for k, v in supp_map.items() if v not in ("SUPP_DO_NOT_MAIL", "SUPP_DECEASED")}
+        for mk in _extra_member_keys:
+            supp_map.setdefault(mk, "SUPP_EXISTING_CUSTOMER")
         if campaign is not None:
-            if campaign.allowed_states:
-                allowed_set = {s.upper().strip() for s in campaign.allowed_states}
-                # Regulatory exclusions always override campaign allowed_states
-                excl_states = excl_states | (all_us_states - allowed_set)
             pool_keys = (
                 db.query(CampaignMailedPool.match_key)
                 .filter(
@@ -1305,28 +1356,107 @@ def execute_pipeline_for_run(
             for (mk,) in pool_keys:
                 if mk not in supp_map:
                     supp_map[mk] = "DUP_CAMPAIGN_POOL"
-        df, supp_reasons = step_suppress(df, supp_map, excl_states)
+        if supp_map:
+            df, r_map = step_suppress(df, supp_map, set())
+            for k, v in r_map.items():
+                _supp_reasons_acc[k] = _supp_reasons_acc.get(k, 0) + v
+
+    def _finalize_suppression_metric(seq_order: int) -> bool:
+        nonlocal df, _supp_recorded
+        if _supp_recorded:
+            return False
+        _supp_recorded = True
+        if resumed_order >= seq_order:
+            return False
+        _init_supp_if_needed()
         df, cw6_reasons = _run_custom_widgets_for_stage(
             db, df=df, stage_num=6, custom_by_stage=custom_by_stage, enabled_widgets=enabled_widgets, csi_flags=csi_flags, run=run
         )
         for k, v in cw6_reasons.items():
-            supp_reasons[k] = supp_reasons.get(k, 0) + v
-        rej_cnt = sum(supp_reasons.values())
+            _supp_reasons_acc[k] = _supp_reasons_acc.get(k, 0) + v
+        rej_cnt = sum(_supp_reasons_acc.values())
         if _record_step_metric(
             db,
             run=run,
             step_name="suppression",
-            step_order=_dyn_step_order,
-            in_count=in_cnt,
-            passed_count=in_cnt - rej_cnt,
+            step_order=seq_order,
+            in_count=_supp_in_cnt,
+            passed_count=_supp_in_cnt - rej_cnt,
             changed_count=0,
             rejected_count=rej_cnt,
-            reason_counts=supp_reasons,
+            reason_counts=_supp_reasons_acc,
             tolerances=tolerances,
             override_stop=override_stop,
         ):
-            return _pause_for_review(db, run, "suppression", actor, df=df)
+            return True
         _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "suppression", df)
+        return False
+
+    if active_pipe is not None and active_pipe.nodes_json:
+        sorted_nodes = sorted(active_pipe.nodes_json, key=lambda n: int(n.get("order", 999)))
+        supp_keys_set = {"member_match", "prospect_member_split", "global_drops", "state_filter", "client_suppression"}
+        enabled_supp_indices = [
+            i for i, n in enumerate(sorted_nodes) if n.get("enabled", True) and str(n.get("widget_key") or "") in supp_keys_set
+        ]
+        last_supp_idx = enabled_supp_indices[-1] if enabled_supp_indices else -1
+        _seq = 1
+        for i_node, node in enumerate(sorted_nodes):
+            wkey = str(node.get("widget_key") or "")
+            if not node.get("enabled", True):
+                continue
+            if wkey == "client_rules":
+                _seq += 1
+                if _run_validation_node(_seq):
+                    return _pause_for_review(db, run, "validation", actor, df=df)
+            elif wkey == "ai_fuzzy_address_repair":
+                _run_fuzzy_repair_node()
+            elif wkey == "address_hygiene":
+                _seq += 1
+                if _run_cass_node(_seq):
+                    return _pause_for_review(db, run, "postal_cass", actor, df=df)
+            elif wkey == "post_hygiene_audit":
+                _seq += 1
+                if _run_ncoa_node(_seq):
+                    return _pause_for_review(db, run, "postal_ncoa", actor, df=df)
+            elif wkey == "universe_assembly":
+                _run_universe_assembly_node()
+            elif wkey == "deduplication":
+                _seq += 1
+                if _run_dedupe_node(_seq):
+                    return _pause_for_review(db, run, "deduplication", actor, df=df)
+            elif wkey == "member_match":
+                _run_member_match_node()
+            elif wkey == "prospect_member_split":
+                _run_prospect_split_node()
+            elif wkey == "global_drops":
+                _run_global_drops_node()
+            elif wkey == "state_filter":
+                _run_state_filter_node()
+            elif wkey == "client_suppression":
+                _run_client_suppression_node()
+
+            if i_node == last_supp_idx:
+                _seq += 1
+                if _finalize_suppression_metric(_seq):
+                    return _pause_for_review(db, run, "suppression", actor, df=df)
+    else:
+        if _run_validation_node(2):
+            return _pause_for_review(db, run, "validation", actor, df=df)
+        _run_fuzzy_repair_node()
+        if _run_cass_node(3):
+            return _pause_for_review(db, run, "postal_cass", actor, df=df)
+        if _run_ncoa_node(4):
+            return _pause_for_review(db, run, "postal_ncoa", actor, df=df)
+        _run_universe_assembly_node()
+        if _run_dedupe_node(5):
+            return _pause_for_review(db, run, "deduplication", actor, df=df)
+        _run_member_match_node()
+        _run_prospect_split_node()
+        _run_global_drops_node()
+        _run_state_filter_node()
+        _run_client_suppression_node()
+        if _finalize_suppression_metric(6):
+            return _pause_for_review(db, run, "suppression", actor, df=df)
 
     # Step 7: Selection & Scoring
     in_cnt = df.filter(pl.col("_status") == "ACTIVE").height
