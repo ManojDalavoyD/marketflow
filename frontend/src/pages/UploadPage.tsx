@@ -249,6 +249,35 @@ export function UploadPage() {
       .finally(() => setLoadingReady(false))
   }, [partnerId])
 
+  const batchHasActiveRuns = Boolean(
+    batchResult?.runs.some((r) => r.status === 'RUNNING' || r.status === 'PENDING'),
+  )
+
+  useEffect(() => {
+    if (!batchHasActiveRuns || !batchResult) return
+    const timer = window.setInterval(async () => {
+      try {
+        const updated = await Promise.all(
+          batchResult.runs.map((r) =>
+            apiRequest<{
+              id: number
+              partner_id: number
+              file_name: string
+              status: string
+              total_in: number
+              total_mailable: number
+              total_rejected: number
+            }>(`/api/v1/runs/${r.id}`).catch(() => r),
+          ),
+        )
+        setBatchResult((prev) => (prev ? { ...prev, runs: updated } : prev))
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 2500)
+    return () => window.clearInterval(timer)
+  }, [batchHasActiveRuns, batchResult])
+
   async function handleUpload(e: FormEvent) {
     e.preventDefault()
     if (!selectedIntakeId || !partnerId) {
@@ -358,7 +387,13 @@ export function UploadPage() {
         runs: Array<{ id: number; partner_id: number; file_name: string; status: string; total_in: number; total_mailable: number; total_rejected: number }>
       }>('/api/v1/runs/batch-from-intake', { method: 'POST', body: fd })
       setBatchResult(res)
-      notify('success', `Executed ${res.count} parallel jobs in ${res.elapsed_seconds}s`)
+      const stillRunning = res.runs.some((r) => r.status === 'RUNNING' || r.status === 'PENDING')
+      notify(
+        'success',
+        stillRunning
+          ? `Launched ${res.count} parallel jobs in background — tracking live status`
+          : `Executed ${res.count} parallel jobs in ${res.elapsed_seconds}s`,
+      )
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Parallel batch launch failed')
     } finally {
@@ -471,8 +506,15 @@ export function UploadPage() {
 
             {batchResult && (
               <div style={{ marginTop: 8 }}>
-                <div style={{ fontWeight: 700, fontSize: 14, marginBottom: 8 }}>
-                  Completed {batchResult.count} parallel jobs in {batchResult.elapsed_seconds}s
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 8, flexWrap: 'wrap' }}>
+                  <div style={{ fontWeight: 700, fontSize: 14 }}>
+                    {batchResult.runs.some((r) => r.status === 'RUNNING' || r.status === 'PENDING')
+                      ? `Running ${batchResult.count} parallel jobs in background (live status updating)...`
+                      : `Completed ${batchResult.count} parallel jobs`}
+                  </div>
+                  <Button size="sm" variant="secondary" onClick={() => navigate('/')}>
+                    Open Jobs Overview →
+                  </Button>
                 </div>
                 <div className="mf-table-wrap">
                   <table className="mf-table">
