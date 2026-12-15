@@ -44,6 +44,7 @@ class RunResponse(BaseModel):
     layout_id: int | None
     pipeline_id: int | None = None
     pipeline_name: str | None = None
+    pipeline_nodes: list[dict[str, Any]] = Field(default_factory=list)
     has_seed_decoy_qa: bool = False
     suppress_existing_customers: bool = True
     suppress_prior_responders: bool = True

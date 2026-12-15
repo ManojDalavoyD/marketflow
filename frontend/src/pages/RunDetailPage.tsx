@@ -18,6 +18,16 @@ interface StepMetric {
   reason_counts: Record<string, number>
 }
 
+interface PipelineNodeSummary {
+  widget_key: string
+  widget_name?: string
+  stage_number?: number
+  stage_name?: string
+  execution_mode?: string
+  enabled?: boolean
+  order?: number
+}
+
 interface RunDetail {
   id: number
   partner_id: number
@@ -35,6 +45,7 @@ interface RunDetail {
   total_rejected: number
   pipeline_id?: number | null
   pipeline_name?: string | null
+  pipeline_nodes?: PipelineNodeSummary[]
   has_seed_decoy_qa?: boolean
   step_metrics: StepMetric[]
 }
@@ -97,6 +108,29 @@ const STAGE_LABELS: Record<string, string> = {
   deduplication: '5. Deduplication',
   suppression: '6. Suppression',
   selection: '7. Selection & AI',
+}
+
+const WIDGET_TO_STEP_NAME: Record<string, string> = {
+  file_upload: 'intake',
+  file_standardisation: 'intake',
+  ai_anomaly_guardrail: 'intake',
+  client_rules: 'validation',
+  ai_fuzzy_address_repair: 'postal_cass',
+  address_hygiene: 'postal_cass',
+  post_hygiene_audit: 'postal_ncoa',
+  media_link: 'postal_ncoa',
+  universe_assembly: 'postal_ncoa',
+  member_match: 'suppression',
+  prospect_member_split: 'suppression',
+  global_drops: 'suppression',
+  state_filter: 'suppression',
+  deduplication: 'deduplication',
+  client_suppression: 'suppression',
+  sd_file_build: 'selection',
+  selection: 'selection',
+  spoken_key: 'selection',
+  fulfilment_qc: 'selection',
+  letter_shop_output: 'selection',
 }
 
 function isCassStandardized(rec: JobRecord): boolean {
@@ -311,60 +345,165 @@ export function RunDetailPage() {
         <StatCard label="Stage Reached" value={STAGE_LABELS[run.current_step] || run.current_step} />
       </div>
 
-      {/* Visual 7-Stage Mapping Cards */}
-      <Card title="Pipeline Stage Mapping Cards (Intake → Final Output)">
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
-          {run.step_metrics.map((m) => {
-            const reasons = Object.entries(m.reason_counts || {})
+      {/* Dynamic Pipeline Execution Mapping Cards */}
+      <Card
+        title={
+          run.pipeline_name
+            ? `Pipeline Execution Map — ${run.pipeline_name}`
+            : 'Pipeline Stage Mapping Cards (Intake → Final Output)'
+        }
+      >
+        {(() => {
+          const activeNodes = (run.pipeline_nodes || []).filter((n) => n.enabled !== false)
+          const metricsByStep = new Map(run.step_metrics.map((m) => [m.step_name, m]))
+
+          if (activeNodes.length > 0) {
             return (
-              <div
-                key={m.step_order}
-                style={{
-                  padding: 14,
-                  borderRadius: 'var(--radius-md)',
-                  border:
-                    m.tolerance_status === 'STOP'
-                      ? '1.5px solid var(--color-danger)'
-                      : m.tolerance_status === 'WARNING'
-                        ? '1.5px solid var(--color-warning)'
-                        : '1px solid var(--color-border)',
-                  backgroundColor: 'var(--color-bg)',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 8,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                  <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--color-navy)' }}>
-                    {STAGE_LABELS[m.step_name] || m.step_name}
-                  </span>
-                  <StatusBadge status={m.tolerance_status} />
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
-                  <span>In: <strong>{m.in_count}</strong></span>
-                  <span style={{ color: 'var(--color-success)' }}>Pass: <strong>{m.passed_count}</strong></span>
-                  <span style={{ color: m.rejected_count > 0 ? 'var(--color-danger)' : 'var(--color-text-secondary)' }}>
-                    Drop: <strong>{m.rejected_count}</strong>
-                  </span>
-                </div>
-                {m.changed_count > 0 && (
-                  <div style={{ fontSize: 11, color: 'var(--color-primary)' }}>
-                    Standardized / Updated: {m.changed_count}
-                  </div>
-                )}
-                {reasons.length > 0 && (
-                  <div style={{ fontSize: 11, color: 'var(--color-danger)', borderTop: '1px solid var(--color-border)', paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 2 }}>
-                    {reasons.map(([k, v]) => (
-                      <div key={k}>
-                        <strong>{k} ({v}):</strong> {describeReason(k)}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 12 }}>
+                {activeNodes.map((node, idx) => {
+                  const customKey = `custom_${node.widget_key}`
+                  const mappedStepName = WIDGET_TO_STEP_NAME[node.widget_key]
+                  const m =
+                    metricsByStep.get(customKey) ||
+                    (mappedStepName ? metricsByStep.get(mappedStepName) : undefined)
+                  const reasons = Object.entries(m?.reason_counts || {})
+                  const isBeta = node.widget_key.startsWith('ai_') || (node.widget_name || '').includes('[BETA]')
+                  const isCustom = node.execution_mode === 'PYTHON' || node.execution_mode === 'SQL'
+                  return (
+                    <div
+                      key={`${node.widget_key}-${idx}`}
+                      style={{
+                        padding: 14,
+                        borderRadius: 'var(--radius-md)',
+                        border:
+                          m?.tolerance_status === 'STOP'
+                            ? '1.5px solid var(--color-danger)'
+                            : m?.tolerance_status === 'WARNING'
+                              ? '1.5px solid var(--color-warning)'
+                              : '1px solid var(--color-border)',
+                        backgroundColor: 'var(--color-bg)',
+                        opacity: m ? 1 : 0.72,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                        <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--color-text-secondary)' }}>
+                          Stage {node.stage_number || 1}{node.stage_name ? ` · ${node.stage_name}` : ''}
+                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                          {(isBeta || isCustom) && (
+                            <span
+                              style={{
+                                fontSize: 10,
+                                fontWeight: 700,
+                                padding: '2px 6px',
+                                borderRadius: 999,
+                                background: isBeta ? '#fef3c7' : '#e0f2fe',
+                                color: isBeta ? '#92400e' : '#0369a1',
+                              }}
+                            >
+                              {isBeta ? 'BETA AI' : node.execution_mode}
+                            </span>
+                          )}
+                          {m ? <StatusBadge status={m.tolerance_status} /> : <StatusBadge status="PENDING" />}
+                        </div>
                       </div>
-                    ))}
-                  </div>
-                )}
+                      <div style={{ fontWeight: 700, fontSize: 13, color: 'var(--color-navy)' }}>
+                        {node.widget_name || node.widget_key}
+                      </div>
+                      {m ? (
+                        <>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+                            <span>In: <strong>{m.in_count}</strong></span>
+                            <span style={{ color: 'var(--color-success)' }}>Pass: <strong>{m.passed_count}</strong></span>
+                            <span style={{ color: m.rejected_count > 0 ? 'var(--color-danger)' : 'var(--color-text-secondary)' }}>
+                              Drop: <strong>{m.rejected_count}</strong>
+                            </span>
+                          </div>
+                          {m.changed_count > 0 && (
+                            <div style={{ fontSize: 11, color: 'var(--color-primary)' }}>
+                              Standardized / Updated: {m.changed_count}
+                            </div>
+                          )}
+                          {reasons.length > 0 && (
+                            <div style={{ fontSize: 11, color: 'var(--color-danger)', borderTop: '1px solid var(--color-border)', paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                              {reasons.map(([k, v]) => (
+                                <div key={k}>
+                                  <strong>{k} ({v}):</strong> {describeReason(k)}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <div style={{ fontSize: 11, color: 'var(--color-text-secondary)' }}>
+                          Not reached (job paused/stopped earlier in pipeline)
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
               </div>
             )
-          })}
-        </div>
+          }
+
+          return (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
+              {run.step_metrics.map((m) => {
+                const reasons = Object.entries(m.reason_counts || {})
+                return (
+                  <div
+                    key={m.step_order}
+                    style={{
+                      padding: 14,
+                      borderRadius: 'var(--radius-md)',
+                      border:
+                        m.tolerance_status === 'STOP'
+                          ? '1.5px solid var(--color-danger)'
+                          : m.tolerance_status === 'WARNING'
+                            ? '1.5px solid var(--color-warning)'
+                            : '1px solid var(--color-border)',
+                      backgroundColor: 'var(--color-bg)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                      <span style={{ fontWeight: 700, fontSize: 13, color: 'var(--color-navy)' }}>
+                        {STAGE_LABELS[m.step_name] || m.step_name}
+                      </span>
+                      <StatusBadge status={m.tolerance_status} />
+                    </div>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+                      <span>In: <strong>{m.in_count}</strong></span>
+                      <span style={{ color: 'var(--color-success)' }}>Pass: <strong>{m.passed_count}</strong></span>
+                      <span style={{ color: m.rejected_count > 0 ? 'var(--color-danger)' : 'var(--color-text-secondary)' }}>
+                        Drop: <strong>{m.rejected_count}</strong>
+                      </span>
+                    </div>
+                    {m.changed_count > 0 && (
+                      <div style={{ fontSize: 11, color: 'var(--color-primary)' }}>
+                        Standardized / Updated: {m.changed_count}
+                      </div>
+                    )}
+                    {reasons.length > 0 && (
+                      <div style={{ fontSize: 11, color: 'var(--color-danger)', borderTop: '1px solid var(--color-border)', paddingTop: 6, display: 'flex', flexDirection: 'column', gap: 2 }}>
+                        {reasons.map(([k, v]) => (
+                          <div key={k}>
+                            <strong>{k} ({v}):</strong> {describeReason(k)}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          )
+        })()}
       </Card>
 
       {/* Inside-the-Job Customer Records, Rejections & AI Forecast */}
