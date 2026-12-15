@@ -23,12 +23,15 @@ export function ApprovalsPage() {
   const { user } = useAuth()
   const { notify } = useToast()
   const [items, setItems] = useState<ApprovalItem[]>([])
+  const [statusFilter, setStatusFilter] = useState('ALL')
 
   function load() {
     apiRequest<ApprovalItem[]>('/api/v1/approvals').then(setItems)
   }
 
   useEffect(load, [])
+
+  const filteredItems = items.filter((a) => statusFilter === 'ALL' || a.status === statusFilter)
 
   async function decide(id: number, approve: boolean) {
     try {
@@ -55,8 +58,24 @@ export function ApprovalsPage() {
         </p>
       </div>
 
-      <Card title="Approval Requests">
-        {items.length === 0 ? (
+      <Card
+        title="Approval Requests"
+        action={
+          <div style={{ display: 'flex', gap: 6 }}>
+            {['ALL', 'PENDING', 'APPROVED', 'REJECTED'].map((st) => (
+              <Button
+                key={st}
+                size="sm"
+                variant={statusFilter === st ? 'primary' : 'secondary'}
+                onClick={() => setStatusFilter(st)}
+              >
+                {st}
+              </Button>
+            ))}
+          </div>
+        }
+      >
+        {filteredItems.length === 0 ? (
           <EmptyState title="No approval requests" description="Sensitive changes submitted for review will appear here." />
         ) : (
           <div className="mf-table-wrap">
@@ -73,8 +92,12 @@ export function ApprovalsPage() {
                 </tr>
               </thead>
               <tbody>
-                {items.map((a) => {
+                {filteredItems.map((a) => {
                   const isSelf = user?.id === a.maker_user_id
+                  const approveLabel =
+                    a.request_type === 'RULE_PUBLISH' || a.request_type === 'TOLERANCE_OVERRIDE'
+                      ? 'Approve & Publish'
+                      : 'Approve'
                   return (
                     <tr key={a.id}>
                       <td>#{a.id}</td>
@@ -93,7 +116,7 @@ export function ApprovalsPage() {
                                 title={isSelf ? 'Maker cannot approve own request' : ''}
                                 onClick={() => decide(a.id, true)}
                               >
-                                Approve
+                                {approveLabel}
                               </Button>
                               <Button
                                 size="sm"

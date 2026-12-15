@@ -678,6 +678,8 @@ def execute_pipeline_for_run(
     tolerances = rule_set.tolerances if rule_set else []
 
     active_pipe = _resolve_run_pipeline(db, run)
+    if active_pipe is not None and run.pipeline_id is None:
+        run.pipeline_id = active_pipe.id
     csi_flags = get_partner_csi_map(db, run.partner_id)
     enabled_widgets: dict[str, dict[str, Any]] = {}
     node_stage_map: dict[str, int] = {}
