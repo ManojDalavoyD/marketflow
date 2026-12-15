@@ -21,7 +21,7 @@ from app.models.suppression import (
     SuppressionStatusEnum,
 )
 from app.models.user import RoleEnum, User
-from app.models.widgets import IntakeCheck, IntakeCheckStatusEnum, PartnerPipeline
+from app.models.widgets import IntakeCheck, IntakeCheckStatusEnum, PartnerPipeline, WidgetDefinition
 from app.schemas.run import RunResponse, RunReviewAction
 from app.services.certificate_service import generate_run_certificate_pdf
 from app.services.rules_service import DEFAULT_RULE_CONFIG
@@ -529,6 +529,28 @@ def get_run_detail(
         pipe = db.query(PartnerPipeline).filter(PartnerPipeline.id == run.pipeline_id).first()
         if pipe is not None:
             setattr(run, "pipeline_name", f"{pipe.name} (v{pipe.version})")
+            raw_nodes = sorted(pipe.nodes_json or [], key=lambda n: int(n.get("order", 999)))
+            w_keys = [str(n.get("widget_key")) for n in raw_nodes if n.get("widget_key")]
+            w_map = {
+                w.key: w
+                for w in db.query(WidgetDefinition).filter(WidgetDefinition.key.in_(w_keys)).all()
+            } if w_keys else {}
+            enriched_nodes = []
+            for idx, node in enumerate(raw_nodes, start=1):
+                w_key = str(node.get("widget_key") or "")
+                w_def = w_map.get(w_key)
+                enriched_nodes.append(
+                    {
+                        "widget_key": w_key,
+                        "widget_name": w_def.name if w_def else w_key,
+                        "stage_number": w_def.stage_number if w_def else node.get("stage_number", 1),
+                        "stage_name": w_def.stage_name if w_def else node.get("stage_name", ""),
+                        "execution_mode": w_def.execution_mode.value if w_def else "BUILTIN",
+                        "enabled": bool(node.get("enabled", True)),
+                        "order": int(node.get("order", idx)),
+                    }
+                )
+            setattr(run, "pipeline_nodes", enriched_nodes)
     store = get_storage_backend()
     settings = get_settings()
     setattr(
