@@ -60,6 +60,7 @@ from app.pipeline.engine import (
     step_validate,
 )
 from app.pipeline.reason_codes import explain_reason_code
+from app.services.ai_beta_service import repair_addresses_fuzzy_cass, score_file_anomaly_risk
 from app.services.ai_propensity_service import predict_record_conversion, summarize_run_ai_propensity
 from app.services.approval_service import create_approval_request
 from app.services.audit_service import log_audit_event
@@ -819,6 +820,29 @@ def execute_pipeline_for_run(
             run=run,
         )
         cw1_rej = sum(cw1_reasons.values())
+        if bool(enabled_widgets and "ai_anomaly_guardrail" in enabled_widgets):
+            ag_cfg = enabled_widgets.get("ai_anomaly_guardrail", {})
+            risk_res = score_file_anomaly_risk(df)
+            risk_score = float(risk_res.get("risk_score", 0.0))
+            risk_thresh = float(ag_cfg.get("risk_stop_threshold", 75) or 75)
+            pause_risk = bool(ag_cfg.get("pause_on_high_risk", True))
+            if pause_risk and risk_score >= risk_thresh and not override_stop:
+                cw1_reasons["AI_ANOMALY_RISK_HIGH"] = df.height
+                _record_step_metric(
+                    db,
+                    run=run,
+                    step_name="intake",
+                    step_order=1,
+                    in_count=df.height,
+                    passed_count=0,
+                    changed_count=0,
+                    rejected_count=df.height,
+                    reason_counts=cw1_reasons,
+                    tolerances=tolerances,
+                )
+                run.review_comment = f"Beta AI File Anomaly Guardrail triggered: Risk Score {risk_score}/100 >= {risk_thresh}"
+                _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "intake", df)
+                return _pause_for_review(db, run, "intake", actor, df=df)
         _record_step_metric(
             db,
             run=run,
@@ -925,7 +949,16 @@ def execute_pipeline_for_run(
                             stop_pct=stop_cass,
                         )
                     ]
+            fuzzy_repaired = 0
+            if bool(enabled_widgets and "ai_fuzzy_address_repair" in enabled_widgets):
+                fz_cfg = enabled_widgets.get("ai_fuzzy_address_repair", {})
+                df, fuzzy_repaired = repair_addresses_fuzzy_cass(
+                    df,
+                    min_similarity=float(fz_cfg.get("min_similarity", 0.80) or 0.80),
+                    repair_city_also=bool(fz_cfg.get("repair_city_also", True)),
+                )
             df, cass_reasons, std_changed = step_standardise_and_cass(df, addr_ref_df, postal_cfg)
+            std_changed += fuzzy_repaired
         else:
             cass_reasons, std_changed = {}, 0
         df, cw3_reasons = _run_custom_widgets_for_stage(
