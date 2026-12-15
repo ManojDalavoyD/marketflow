@@ -85,6 +85,8 @@ export function WidgetsPage() {
   const canEdit = isWriteRole(user?.role)
   const [widgets, setWidgets] = useState<WidgetItem[]>([])
   const [stageFilter, setStageFilter] = useState<string>('ALL')
+  const [modeFilter, setModeFilter] = useState<'ALL' | 'BUILTIN' | 'PYTHON' | 'SQL' | 'BETA'>('ALL')
+  const [searchQuery, setSearchQuery] = useState('')
   const [showBuilder, setShowBuilder] = useState(false)
 
   // No-code Widget Builder form state
@@ -203,9 +205,18 @@ export function WidgetsPage() {
     }
   }
 
-  const visibleWidgets = widgets.filter(
-    (w) => stageFilter === 'ALL' || String(w.stage_number) === stageFilter,
-  )
+  const visibleWidgets = widgets.filter((w) => {
+    if (stageFilter !== 'ALL' && String(w.stage_number) !== stageFilter) return false
+    const isBeta = w.name.includes('[BETA]') || w.data_owner.toLowerCase().includes('beta')
+    if (modeFilter === 'BETA' && !isBeta) return false
+    if (modeFilter !== 'ALL' && modeFilter !== 'BETA' && w.execution_mode !== modeFilter) return false
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase()
+      const hay = `${w.name} ${w.key} ${w.description} ${w.data_owner} ${w.stage_name}`.toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
@@ -413,72 +424,120 @@ export function WidgetsPage() {
       <Card
         title={`Widget Catalog (${visibleWidgets.length})`}
         action={
-          <Select label="Filter by Stage" value={stageFilter} onChange={(e) => setStageFilter(e.target.value)}>
-            <option value="ALL">All 7 Stages</option>
-            {STAGES.map((s) => {
-              const num = s.split(':')[0]
-              return (
-                <option key={num} value={num}>
-                  Stage {s}
-                </option>
-              )
-            })}
-          </Select>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <Input
+              label=""
+              placeholder="Search widgets..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+            <Select label="" value={stageFilter} onChange={(e) => setStageFilter(e.target.value)}>
+              <option value="ALL">All 7 Stages</option>
+              {STAGES.map((s) => {
+                const num = s.split(':')[0]
+                return (
+                  <option key={num} value={num}>
+                    Stage {s}
+                  </option>
+                )
+              })}
+            </Select>
+          </div>
         }
       >
-        <div className="mf-table-wrap">
-          <table className="mf-table">
-            <thead>
-              <tr>
-                <th>Stage</th>
-                <th>Widget</th>
-                <th>Mode</th>
-                <th>Inputs / Outputs</th>
-                <th>Data Owner</th>
-                <th>Version</th>
-                <th>Status</th>
-                {canEdit && <th>Action</th>}
-              </tr>
-            </thead>
-            <tbody>
-              {visibleWidgets.map((w) => (
-                <tr key={w.id}>
-                  <td style={{ fontSize: 12, fontWeight: 600 }}>
-                    {w.stage_number}. {w.stage_name}
-                  </td>
-                  <td>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 }}>
-                      <Blocks size={14} color="var(--color-primary)" /> {w.name}
-                    </div>
-                    <div style={{ fontSize: 11, color: 'var(--color-text-secondary)', marginTop: 2 }}>
-                      <code>{w.key}</code> — {w.description}
-                    </div>
-                  </td>
-                  <td>{w.execution_mode}</td>
-                  <td style={{ fontSize: 11 }}>
-                    <div><strong>In:</strong> {w.inputs_summary || '—'}</div>
-                    <div><strong>Out:</strong> {w.outputs_summary || '—'}</div>
-                  </td>
-                  <td style={{ fontSize: 12 }}>{w.data_owner}</td>
-                  <td>v{w.version}</td>
-                  <td>
-                    <StatusBadge status={w.status} />
-                  </td>
-                  {canEdit && (
-                    <td>
-                      {w.status === 'DRAFT' ? (
-                        <Button size="sm" onClick={() => handlePublish(w.id)}>
-                          <CheckCircle2 size={13} /> Publish
-                        </Button>
-                      ) : (
-                        <span style={{ fontSize: 12, color: 'var(--color-text-secondary)' }}>—</span>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 16 }}>
+          {(['ALL', 'BUILTIN', 'PYTHON', 'SQL', 'BETA'] as const).map((m) => (
+            <Button
+              key={m}
+              type="button"
+              size="sm"
+              variant={modeFilter === m ? 'primary' : 'secondary'}
+              onClick={() => setModeFilter(m)}
+            >
+              {m === 'ALL' ? 'All Modes' : m === 'BETA' ? 'Beta AI (ML)' : m}
+            </Button>
+          ))}
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(330px, 1fr))', gap: 14 }}>
+          {visibleWidgets.map((w) => {
+            const isBeta = w.name.includes('[BETA]') || w.data_owner.toLowerCase().includes('beta')
+            const modeColors: Record<string, { bg: string; fg: string }> = {
+              BUILTIN: { bg: '#EFF6FF', fg: '#1D4ED8' },
+              PYTHON: { bg: '#ECFDF5', fg: '#047857' },
+              SQL: { bg: '#FEF3C7', fg: '#B45309' },
+            }
+            const mc = modeColors[w.execution_mode] || modeColors.BUILTIN
+            return (
+              <div
+                key={w.id}
+                style={{
+                  padding: 16,
+                  borderRadius: 10,
+                  border: isBeta ? '1px solid #C4B5FD' : '1px solid var(--color-border)',
+                  backgroundColor: isBeta ? '#FAF5FF' : '#FFFFFF',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                }}
+              >
+                <div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
+                    <span style={{ fontSize: 11, fontWeight: 700, color: 'var(--color-navy)', backgroundColor: '#F1F5F9', padding: '2px 8px', borderRadius: 999 }}>
+                      Stage {w.stage_number} · {w.stage_name}
+                    </span>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                      {isBeta && (
+                        <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 7px', borderRadius: 999, backgroundColor: '#EDE9FE', color: '#6D28D9' }}>
+                          BETA AI
+                        </span>
                       )}
-                    </td>
-                  )}
-                </tr>
-              ))}
-            </tbody>
-          </table>
+                      <span style={{ fontSize: 10, fontWeight: 700, padding: '2px 7px', borderRadius: 999, backgroundColor: mc.bg, color: mc.fg }}>
+                        {w.execution_mode}
+                      </span>
+                      <StatusBadge status={w.status} />
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 15, color: 'var(--color-navy)' }}>
+                    <Blocks size={16} color={isBeta ? '#7C3AED' : 'var(--color-primary)'} />
+                    <span>{w.name}</span>
+                  </div>
+                  <div style={{ fontSize: 11, fontFamily: 'monospace', color: 'var(--color-text-secondary)', marginTop: 2 }}>
+                    {w.key} · v{w.version}
+                  </div>
+                  <p style={{ fontSize: 12, color: 'var(--color-text-secondary)', margin: '8px 0 0', lineHeight: 1.45 }}>
+                    {w.description}
+                  </p>
+                </div>
+
+                <div
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 6,
+                    backgroundColor: isBeta ? '#FFFFFF' : '#F8FAFC',
+                    border: '1px solid var(--color-border)',
+                    fontSize: 11,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 3,
+                  }}
+                >
+                  <div><strong>In:</strong> {w.inputs_summary || '—'}</div>
+                  <div><strong>Out:</strong> {w.outputs_summary || '—'}</div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, paddingTop: 4, borderTop: '1px dashed var(--color-border)' }}>
+                    <span style={{ color: 'var(--color-text-secondary)' }}>Owner: <strong>{w.data_owner}</strong></span>
+                    {canEdit && w.status === 'DRAFT' && (
+                      <Button size="sm" onClick={() => handlePublish(w.id)}>
+                        <CheckCircle2 size={13} /> Publish
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )
+          })}
         </div>
       </Card>
     </div>
