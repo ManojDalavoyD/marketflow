@@ -813,7 +813,7 @@ export function UploadPage() {
                   <option value="">Auto (Active Partner / Global RuleSet)</option>
                   {ruleSets.map((r) => (
                     <option key={r.id} value={r.id}>
-                      #{r.id} · {r.name} (v{r.version})
+                      #{r.id} · {r.name} (v{r.version}) [{r.status}]
                     </option>
                   ))}
                 </Select>
