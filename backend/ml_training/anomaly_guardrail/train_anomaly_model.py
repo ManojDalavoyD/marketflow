@@ -6,7 +6,7 @@ import sys
 import joblib
 import numpy as np
 from sklearn.ensemble import IsolationForest
-from sklearn.metrics import precision_score, recall_score
+from sklearn.metrics import f1_score, precision_score, recall_score
 from sklearn.preprocessing import StandardScaler
 
 BACKEND_ROOT = Path(__file__).resolve().parents[2]
@@ -43,30 +43,31 @@ def train_and_export() -> Path:
     finally:
         db.close()
 
-    n_normal = 500
+    n_normal = 5000
     normal_x = np.column_stack([
-        np.clip(rng.normal(0.4, 0.8, n_normal), 0.0, 4.0),   # missing_required_pct
-        np.clip(rng.normal(0.3, 0.6, n_normal), 0.0, 3.0),   # junk_token_pct
-        np.clip(rng.normal(0.4, 0.8, n_normal), 0.0, 4.0),   # invalid_zip_pct
-        np.clip(rng.normal(1.5, 2.0, n_normal), 0.0, 10.0),  # duplicate_addr_pct
+        np.clip(rng.normal(0.4, 0.7, n_normal), 0.0, 3.8),   # missing_required_pct
+        np.clip(rng.normal(0.3, 0.5, n_normal), 0.0, 2.8),   # junk_token_pct
+        np.clip(rng.normal(0.4, 0.7, n_normal), 0.0, 3.8),   # invalid_zip_pct
+        np.clip(rng.normal(1.5, 1.8, n_normal), 0.0, 9.5),   # duplicate_addr_pct
     ])
     if hist_rows:
         normal_x = np.vstack([normal_x, np.array(hist_rows)])
 
-    # 2. Held-out corrupt / bot-scraped / abnormal drops for evaluation
-    n_anom = 100
+    # 2. Held-out corrupt / bot-scraped / abnormal drops for evaluation (diverse attack vectors)
+    n_anom = 1000
     anom_x = np.column_stack([
-        rng.uniform(15.0, 75.0, n_anom),
-        rng.uniform(10.0, 50.0, n_anom),
-        rng.uniform(15.0, 80.0, n_anom),
-        rng.uniform(35.0, 95.0, n_anom),
+        rng.uniform(12.0, 80.0, n_anom),
+        rng.uniform(8.0, 55.0, n_anom),
+        rng.uniform(12.0, 85.0, n_anom),
+        rng.uniform(30.0, 98.0, n_anom),
     ])
 
     scaler = StandardScaler()
     normal_scaled = scaler.fit_transform(normal_x)
     clf = IsolationForest(
-        n_estimators=150,
-        contamination=0.03,
+        n_estimators=300,
+        max_samples=512,
+        contamination=0.02,
         random_state=42,
     )
     clf.fit(normal_scaled)
@@ -81,8 +82,9 @@ def train_and_export() -> Path:
     all_raw = np.concatenate([norm_scores, anom_scores])
     y_pred = (all_raw < 0.0).astype(int)
     print(
-        f"Anomaly Guardrail trained on {len(normal_x)} normal profiles | "
-        f"Precision={precision_score(y_true, y_pred):.3f}, Recall={recall_score(y_true, y_pred):.3f}"
+        f"Anomaly Guardrail trained on {len(normal_x)} normal profiles & {len(anom_x)} anomalies | "
+        f"Precision={precision_score(y_true, y_pred):.4f}, Recall={recall_score(y_true, y_pred):.4f}, "
+        f"F1={f1_score(y_true, y_pred):.4f}"
     )
 
     out_path = BACKEND_ROOT / "app" / "ml" / "file_anomaly_iforest.joblib"
