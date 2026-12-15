@@ -23,6 +23,8 @@ REASON_EXPLANATIONS: dict[str, str] = {
     "INTAKE_FILE_TOO_LARGE": "Uploaded file exceeds the configured maximum file size limit.",
     "INTAKE_FILENAME_INVALID": "Uploaded filename does not match the partner's configured intake regex pattern.",
     "INTAKE_COLUMN_COUNT_MISMATCH": "Uploaded file column count does not match the configured expected column count.",
+    "AI_ANOMALY_RISK_HIGH": "Beta AI File Anomaly Guardrail (IsolationForest) flagged this drop as high-risk / abnormal before printing.",
+    "AI_FUZZY_REPAIRED": "Beta AI Fuzzy Address Repair (TF-IDF) auto-corrected near-miss street/city typos prior to CASS.",
 }
 
 

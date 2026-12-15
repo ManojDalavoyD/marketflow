@@ -403,6 +403,41 @@ CANONICAL_WIDGETS: list[dict[str, Any]] = [
         "status": WidgetStatusEnum.PUBLISHED,
         "is_active_default": True,
     },
+    # Beta AI / ML Widgets (Opt-in per partner pipeline)
+    {
+        "key": "ai_anomaly_guardrail",
+        "name": "19. [BETA] AI File Anomaly Guardrail",
+        "stage_number": 1,
+        "stage_name": "Intake",
+        "description": "Beta IsolationForest ML model that scores incoming partner drops (0-100 AI Risk Score) for corrupt, bot-scraped, or abnormal null/junk/ZIP patterns before postage is spent.",
+        "inputs_summary": "Mapped DataFrame + IsolationForest model (file_anomaly_iforest.joblib)",
+        "outputs_summary": "AI Risk Score (0-100) + optional NEEDS_REVIEW guardrail pause",
+        "data_owner": "MarketFlow AI Lab (Beta)",
+        "default_settings_json": {"risk_stop_threshold": 75, "pause_on_high_risk": True},
+        "settings_schema_json": [
+            {"key": "risk_stop_threshold", "label": "AI Risk Stop Threshold (0-100)", "field_type": "number"},
+            {"key": "pause_on_high_risk", "label": "Pause Run on High Risk (NEEDS_REVIEW)", "field_type": "boolean"},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": False,
+    },
+    {
+        "key": "ai_fuzzy_address_repair",
+        "name": "20. [BETA] AI Fuzzy Address Repair",
+        "stage_number": 2,
+        "stage_name": "Rules and hygiene",
+        "description": "Beta TF-IDF Nearest-Neighbor matcher over USPS Pub 28 CASS rows that auto-repairs near-miss street/city typos (e.g. 100 MAIN STRET, AUSTN) prior to CASS DPV lookup.",
+        "inputs_summary": "Active rows + TF-IDF CASS index (fuzzy_cass_tfidf.joblib)",
+        "outputs_summary": "Auto-repaired street/city/state prior to CASS DPV",
+        "data_owner": "MarketFlow AI Lab (Beta)",
+        "default_settings_json": {"min_similarity": 0.80, "repair_city_also": True},
+        "settings_schema_json": [
+            {"key": "min_similarity", "label": "Min Cosine Similarity (0.70-0.98)", "field_type": "number"},
+            {"key": "repair_city_also", "label": "Also Repair City/State Typos", "field_type": "boolean"},
+        ],
+        "status": WidgetStatusEnum.PUBLISHED,
+        "is_active_default": False,
+    },
 ]
 
 
