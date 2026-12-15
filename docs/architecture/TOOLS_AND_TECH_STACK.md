@@ -10,7 +10,8 @@
 | **ORM & Migrations** | SQLAlchemy 2.0 + `psycopg2-binary` | Dual-RDS ORM (`DATABASE_URL` & `ACXIOM_DATABASE_URL`) and additive schema guards |
 | **Async / Scheduler** | Celery + Redis (`api`, `worker`, `beat`) | Background SQS S3 intake polling (`beat` every 60s) and pipeline execution |
 | **Security & PII** | `PyJWT`, `passlib`/`bcrypt`, `cryptography` (Fernet) | JWT auth, 4-role RBAC (`Admin`, `Data Ops`, `Analyst`, `Read-Only`), encrypted PII at rest |
-| **ML Propensity** | `scikit-learn` (`HistGradientBoostingClassifier`) + `joblib` | Experimental US-State ML Engine (`us_state_propensity_model.joblib`, ROC-AUC `0.8315` on 381k records) |
+| **ML & AI Engine** | `scikit-learn` (`HistGradientBoostingClassifier`, `IsolationForest`, `TfidfVectorizer`, `NearestNeighbors`, `StandardScaler`), `numpy`, `pandas`, `joblib` | US-State ML Beta (`us_state_propensity_model.joblib`, ROC-AUC `0.8315`), Beta File Anomaly Guardrail (`file_anomaly_iforest.joblib`), Beta Fuzzy CASS Repair (`fuzzy_cass_tfidf.joblib`), plus logistic propensity scoring (`marketflow-propensity-v1`) |
+| **Custom Widgets** | Sandboxed Python (`Polars`) & Read-Only SQL (`SELECT`/`WITH`) | Stage-aware user-authored widgets executed inline at Stages `1–7` |
 
 ## 2. Frontend Web Application
 | Layer | Tool / Library | Role in MarketFlow |
