@@ -42,7 +42,7 @@ export function DashboardPage() {
 
   function fetchAll() {
     Promise.all([
-      apiRequest<RunItem[]>('/api/v1/runs'),
+      apiRequest<RunItem[]>('/api/v1/runs?limit=50'),
       apiRequest<PartnerItem[]>('/api/v1/partners'),
     ])
       .then(([r, p]) => {
