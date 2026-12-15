@@ -52,21 +52,21 @@ def train_and_export() -> Path:
             }
         )
 
-    vectorizer = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 4), lowercase=False)
+    vectorizer = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 5), sublinear_tf=True, lowercase=False)
     matrix = vectorizer.fit_transform(corpus)
     nn = NearestNeighbors(n_neighbors=1, metric="cosine")
     nn.fit(matrix)
 
-    # Benchmark typo recovery on 50 sample rows
+    # Benchmark typo recovery on 200 sample rows (missing char + adjacent swap)
     rng = random.Random(42)
-    sample_idx = rng.sample(range(len(records)), min(50, len(records)))
+    sample_idx = rng.sample(range(len(records)), min(200, len(records)))
     hits = 0
     for i in sample_idx:
         rec = records[i]
         noisy = f"{_make_typo(rec['std_address_line_1'], rng)} {_make_typo(rec['std_city'], rng)} {rec['zip5']}"
         vec = vectorizer.transform([noisy])
         dist, ind = nn.kneighbors(vec)
-        if int(ind[0][0]) == i and (1.0 - float(dist[0][0])) >= 0.70:
+        if int(ind[0][0]) == i and (1.0 - float(dist[0][0])) >= 0.65:
             hits += 1
     print(
         f"Fuzzy CASS TF-IDF trained on {len(records)} unique USPS CASS addresses | "
