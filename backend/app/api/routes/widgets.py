@@ -101,6 +101,50 @@ def create_widget_draft(
     return w
 
 
+@router.delete("/widgets/{widget_id}", status_code=status.HTTP_200_OK)
+def delete_custom_widget(
+    widget_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS)),
+) -> dict[str, object]:
+    """Delete a custom-made widget (canonical built-in widgets are protected) and log snapshot to Versions & Archive."""
+    from app.models.widgets import ArchivedVersionRecord
+    from app.services.widget_service import CANONICAL_WIDGETS
+
+    w = db.query(WidgetDefinition).filter(WidgetDefinition.id == widget_id).first()
+    if w is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Widget not found")
+    canonical_keys = {cw["key"] for cw in CANONICAL_WIDGETS}
+    if w.key in canonical_keys:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Canonical built-in widgets cannot be deleted")
+
+    snap = {"key": w.key, "stage_number": w.stage_number, "execution_mode": w.execution_mode.value, "custom_code": w.custom_code}
+    name, ver = w.name, w.version
+    db.delete(w)
+    db.add(
+        ArchivedVersionRecord(
+            entity_type="widget",
+            entity_id=widget_id,
+            partner_id=None,
+            name=name,
+            version=ver,
+            action="DELETED",
+            snapshot_json=snap,
+            actor_email=current_user.email,
+        )
+    )
+    log_audit_event(
+        db,
+        actor=current_user,
+        action="CUSTOM_WIDGET_DELETED",
+        entity_type="widget_definition",
+        entity_id=widget_id,
+        new_value={"key": snap["key"], "name": name, "version": ver},
+    )
+    db.commit()
+    return {"deleted": True, "id": widget_id, "key": snap["key"]}
+
+
 @router.post("/widgets/validate-code", response_model=WidgetCodeValidateResponse)
 def validate_widget_code(
     payload: WidgetCodeValidateRequest,

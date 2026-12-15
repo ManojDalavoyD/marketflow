@@ -253,6 +253,11 @@ export function PipelineDesignerPage() {
   function moveNode(index: number, dir: -1 | 1) {
     const target = index + dir
     if (target < 0 || target >= nodes.length) return
+    const isLocked = (k: string) => k === 'file_upload' || k === 'file_standardisation'
+    if (isLocked(nodes[index].widget_key) || isLocked(nodes[target].widget_key)) {
+      notify('error', 'File Intake & Standardisation positions are locked at Stage 1')
+      return
+    }
     const copy = [...nodes]
     const tmp = copy[index]
     copy[index] = copy[target]
@@ -742,18 +747,18 @@ export function PipelineDesignerPage() {
                       <span>{overrideCount > 0 ? `${overrideCount} config param(s)` : def?.execution_mode || 'BUILTIN'}</span>
                       {canEditDraft && (
                         <div style={{ display: 'flex', gap: 3 }} onClick={(e) => e.stopPropagation()}>
-                          <button type="button" title="Move Up" disabled={idx === 0} onClick={() => moveNode(idx, -1)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2 }}>
-                            <ArrowUp size={11} />
-                          </button>
-                          <button type="button" title="Move Down" disabled={idx === nodes.length - 1} onClick={() => moveNode(idx, 1)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2 }}>
-                            <ArrowDown size={11} />
-                          </button>
                           {node.widget_key === 'file_upload' || node.widget_key === 'file_standardisation' ? (
-                            <span style={{ fontSize: 9, fontWeight: 700, padding: '1px 5px', borderRadius: 999, backgroundColor: '#EFF6FF', color: '#1D4ED8' }}>
-                              Required
+                            <span style={{ fontSize: 9, fontWeight: 700, padding: '1px 6px', borderRadius: 999, backgroundColor: '#EFF6FF', color: '#1D4ED8' }}>
+                              Locked · Required
                             </span>
                           ) : (
                             <>
+                              <button type="button" title="Move Up" disabled={idx === 0} onClick={() => moveNode(idx, -1)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2 }}>
+                                <ArrowUp size={11} />
+                              </button>
+                              <button type="button" title="Move Down" disabled={idx === nodes.length - 1} onClick={() => moveNode(idx, 1)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2 }}>
+                                <ArrowDown size={11} />
+                              </button>
                               <button type="button" title="Toggle" onClick={() => toggleNode(node.node_id)} style={{ border: 'none', background: 'transparent', cursor: 'pointer', padding: 2, fontSize: 10, fontWeight: 700 }}>
                                 {node.enabled ? 'Skip' : 'On'}
                               </button>
