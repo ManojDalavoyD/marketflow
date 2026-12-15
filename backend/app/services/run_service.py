@@ -861,6 +861,44 @@ def execute_pipeline_for_run(
         )
         _save_parquet_checkpoint(store, settings.s3_bucket_outputs, run, "intake", df)
 
+        # Ensure baseline std_* / zip5 / zip4 / dpv_status / ncoa_updated columns exist
+        # so any visual node order (e.g. NCOA, Deduplication, or Suppression before CASS) works cleanly.
+        _init_exprs = []
+        for _std_col, _raw_col in (
+            ("std_first_name", "first_name"),
+            ("std_last_name", "last_name"),
+            ("std_address_line_1", "address_line_1"),
+            ("std_city", "city"),
+            ("std_state", "state"),
+        ):
+            if _std_col not in df.columns:
+                if _raw_col in df.columns:
+                    _init_exprs.append(
+                        pl.col(_raw_col).cast(pl.Utf8).fill_null("").str.strip_chars().str.to_uppercase().alias(_std_col)
+                    )
+                else:
+                    _init_exprs.append(pl.lit("").alias(_std_col))
+        if "zip5" not in df.columns:
+            if "postal_code" in df.columns:
+                _init_exprs.append(
+                    pl.col("postal_code")
+                    .cast(pl.Utf8)
+                    .fill_null("")
+                    .str.replace_all(r"[^0-9]", "")
+                    .str.slice(0, 5)
+                    .alias("zip5")
+                )
+            else:
+                _init_exprs.append(pl.lit("").alias("zip5"))
+        if "zip4" not in df.columns:
+            _init_exprs.append(pl.lit("").alias("zip4"))
+        if "dpv_status" not in df.columns:
+            _init_exprs.append(pl.lit("").alias("dpv_status"))
+        if "ncoa_updated" not in df.columns:
+            _init_exprs.append(pl.lit(False).alias("ncoa_updated"))
+        if _init_exprs:
+            df = df.with_columns(_init_exprs)
+
     # Steps 2..6: Execute in 100% visual flowchart order when PartnerPipeline.nodes_json is present
     _fuzzy_repaired_pending = 0
     _supp_initialized = False
