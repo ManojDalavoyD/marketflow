@@ -381,6 +381,7 @@ def run_from_staged_intake(
 
 @router.post("/batch-from-intake", status_code=status.HTTP_201_CREATED)
 def run_parallel_batch_from_intake(
+    background_tasks: BackgroundTasks,
     intake_check_ids_json: str = Form(...),
     campaign_code: str = Form("CAMP2026_Q4"),
     product_code: str = Form("DEFAULT"),
@@ -388,6 +389,8 @@ def run_parallel_batch_from_intake(
     suppress_existing_customers: bool = Form(True),
     suppress_prior_responders: bool = Form(True),
     rule_set_id: int | None = Form(default=None),
+    pipeline_id: int | None = Form(default=None),
+    async_dispatch: bool = Form(default=True),
     db: Session = Depends(get_db),
     current_user: User = Depends(
         require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST)
@@ -445,6 +448,7 @@ def run_parallel_batch_from_intake(
             suppress_existing_customers=suppress_existing_customers,
             suppress_prior_responders=suppress_prior_responders,
             rule_set_id=rule_set_id,
+            pipeline_id=pipeline_id,
         )
         created_run_ids.append(run.id)
 
@@ -452,14 +456,7 @@ def run_parallel_batch_from_intake(
     bind_url = str(getattr(db.bind, "url", ""))
     is_in_memory = ":memory:" in bind_url or bind_url.endswith("://")
 
-    if is_in_memory or len(created_run_ids) == 1:
-        for rid in created_run_ids:
-            r = db.query(Run).filter(Run.id == rid).first()
-            if r is not None:
-                execute_pipeline_for_run(db, run=r, actor=current_user)
-    else:
-        actor_id = current_user.id
-
+    def _run_parallel_bg(run_ids: list[int], actor_id: int) -> None:
         def _worker(rid: int) -> None:
             wdb = SessionLocal()
             try:
@@ -470,8 +467,28 @@ def run_parallel_batch_from_intake(
             finally:
                 wdb.close()
 
-        with ThreadPoolExecutor(max_workers=min(4, len(created_run_ids))) as pool:
-            list(pool.map(_worker, created_run_ids))
+        with ThreadPoolExecutor(max_workers=min(4, len(run_ids))) as pool:
+            list(pool.map(_worker, run_ids))
+
+    if is_in_memory or not async_dispatch:
+        if is_in_memory or len(created_run_ids) == 1:
+            for rid in created_run_ids:
+                r = db.query(Run).filter(Run.id == rid).first()
+                if r is not None:
+                    execute_pipeline_for_run(db, run=r, actor=current_user)
+        else:
+            _run_parallel_bg(created_run_ids, current_user.id)
+    else:
+        for r in db.query(Run).filter(Run.id.in_(created_run_ids)).all():
+            r.status = RunStatusEnum.RUNNING
+        db.commit()
+        if settings.use_celery_dispatch:
+            from app.worker import execute_run_task
+
+            for rid in created_run_ids:
+                execute_run_task.delay(rid)
+        else:
+            background_tasks.add_task(_run_parallel_bg, created_run_ids, current_user.id)
 
     elapsed = round(time.perf_counter() - t0, 2)
     db.expire_all()
