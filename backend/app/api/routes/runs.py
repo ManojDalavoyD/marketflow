@@ -3,9 +3,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Response, UploadFile, status
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Query, Response, UploadFile, status
 from sqlalchemy import func
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.api.deps import check_partner_access, get_accessible_partner_ids, require_roles
 from app.core.config import get_settings
@@ -486,6 +486,7 @@ def run_parallel_batch_from_intake(
 @router.get("", response_model=list[RunResponse])
 def list_runs(
     partner_id: int | None = None,
+    limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(
         require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST, RoleEnum.READ_ONLY)
@@ -494,13 +495,13 @@ def list_runs(
     """List pipeline runs scoped to the caller's partner permissions."""
     if partner_id is not None:
         check_partner_access(current_user, partner_id)
-    query = db.query(Run).options(joinedload(Run.step_metrics))
+    query = db.query(Run).options(selectinload(Run.step_metrics))
     allowed = get_accessible_partner_ids(current_user)
     if allowed is not None:
         query = query.filter(Run.partner_id.in_(allowed))
     if partner_id is not None:
         query = query.filter(Run.partner_id == partner_id)
-    runs = query.order_by(Run.id.desc()).all()
+    runs = query.order_by(Run.id.desc()).limit(limit).all()
     pipe_ids = {r.pipeline_id for r in runs if r.pipeline_id is not None}
     pipe_names: dict[int, str] = {}
     if pipe_ids:
