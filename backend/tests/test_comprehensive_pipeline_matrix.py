@@ -149,8 +149,8 @@ def _base_df(rows: list[dict]) -> pl.DataFrame:
 # ---------------------------------------------------------------------------
 # 1. Canonical Widget Registry & Numbering (1..18)
 # ---------------------------------------------------------------------------
-def test_canonical_widgets_sequential_1_to_18() -> None:
-    assert len(CANONICAL_WIDGETS) == 18
+def test_canonical_widgets_sequential_1_to_20() -> None:
+    assert len(CANONICAL_WIDGETS) == 20
     for idx, w in enumerate(CANONICAL_WIDGETS, start=1):
         assert w["name"].startswith(f"{idx}. "), f"Expected '{idx}. ' prefix, got {w['name']}"
 
