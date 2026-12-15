@@ -166,32 +166,7 @@ export function UploadPage() {
         }
       })
 
-    const partnerCampaigns = campaigns.filter(
-    (c) => !partnerId || c.partner_id === Number(partnerId) || c.partner_id == null,
-  )
-
-  useEffect(() => {
-    if (!partnerId) return
-    const first = campaigns.find((c) => c.partner_id === Number(partnerId))
-    if (selectedCampaignId) {
-      const stillValid = campaigns.some(
-        (c) => String(c.id) === selectedCampaignId && (c.partner_id === Number(partnerId) || c.partner_id == null),
-      )
-      if (!stillValid) {
-        setSelectedCampaignId(first ? String(first.id) : '')
-        if (first) {
-          setCampaignCode(first.campaign_code)
-          setProductCode(first.product_code)
-        }
-      }
-    } else if (first && !searchParams.get('intake_id')) {
-      setSelectedCampaignId(String(first.id))
-      setCampaignCode(first.campaign_code)
-      setProductCode(first.product_code)
-    }
-  }, [partnerId, campaigns])
-
-  return () => {
+    return () => {
       cancelled = true
     }
   }, [partnerId])
@@ -300,32 +275,7 @@ export function UploadPage() {
         // Ignore transient poll errors
       }
     }, 2500)
-    const partnerCampaigns = campaigns.filter(
-    (c) => !partnerId || c.partner_id === Number(partnerId) || c.partner_id == null,
-  )
-
-  useEffect(() => {
-    if (!partnerId) return
-    const first = campaigns.find((c) => c.partner_id === Number(partnerId))
-    if (selectedCampaignId) {
-      const stillValid = campaigns.some(
-        (c) => String(c.id) === selectedCampaignId && (c.partner_id === Number(partnerId) || c.partner_id == null),
-      )
-      if (!stillValid) {
-        setSelectedCampaignId(first ? String(first.id) : '')
-        if (first) {
-          setCampaignCode(first.campaign_code)
-          setProductCode(first.product_code)
-        }
-      }
-    } else if (first && !searchParams.get('intake_id')) {
-      setSelectedCampaignId(String(first.id))
-      setCampaignCode(first.campaign_code)
-      setProductCode(first.product_code)
-    }
-  }, [partnerId, campaigns])
-
-  return () => window.clearInterval(timer)
+    return () => window.clearInterval(timer)
   }, [batchHasActiveRuns, batchResult])
 
   async function handleUpload(e: FormEvent) {
@@ -535,32 +485,7 @@ export function UploadPage() {
                     {allReadyFiles.map((rf) => {
                       const checked = batchSelectedIds.includes(rf.id)
                       const pName = partners.find((p) => p.id === rf.partner_id)?.code || `#${rf.partner_id}`
-                      const partnerCampaigns = campaigns.filter(
-    (c) => !partnerId || c.partner_id === Number(partnerId) || c.partner_id == null,
-  )
-
-  useEffect(() => {
-    if (!partnerId) return
-    const first = campaigns.find((c) => c.partner_id === Number(partnerId))
-    if (selectedCampaignId) {
-      const stillValid = campaigns.some(
-        (c) => String(c.id) === selectedCampaignId && (c.partner_id === Number(partnerId) || c.partner_id == null),
-      )
-      if (!stillValid) {
-        setSelectedCampaignId(first ? String(first.id) : '')
-        if (first) {
-          setCampaignCode(first.campaign_code)
-          setProductCode(first.product_code)
-        }
-      }
-    } else if (first && !searchParams.get('intake_id')) {
-      setSelectedCampaignId(String(first.id))
-      setCampaignCode(first.campaign_code)
-      setProductCode(first.product_code)
-    }
-  }, [partnerId, campaigns])
-
-  return (
+                      return (
                         <tr key={rf.id}>
                           <td>
                             <input
@@ -836,32 +761,7 @@ export function UploadPage() {
               if (!effPipe) return null
               const activeNodes = effPipe.nodes_json.filter((n) => n.enabled)
               const skippedNodes = effPipe.nodes_json.filter((n) => !n.enabled)
-              const partnerCampaigns = campaigns.filter(
-    (c) => !partnerId || c.partner_id === Number(partnerId) || c.partner_id == null,
-  )
-
-  useEffect(() => {
-    if (!partnerId) return
-    const first = campaigns.find((c) => c.partner_id === Number(partnerId))
-    if (selectedCampaignId) {
-      const stillValid = campaigns.some(
-        (c) => String(c.id) === selectedCampaignId && (c.partner_id === Number(partnerId) || c.partner_id == null),
-      )
-      if (!stillValid) {
-        setSelectedCampaignId(first ? String(first.id) : '')
-        if (first) {
-          setCampaignCode(first.campaign_code)
-          setProductCode(first.product_code)
-        }
-      }
-    } else if (first && !searchParams.get('intake_id')) {
-      setSelectedCampaignId(String(first.id))
-      setCampaignCode(first.campaign_code)
-      setProductCode(first.product_code)
-    }
-  }, [partnerId, campaigns])
-
-  return (
+              return (
                 <div
                   style={{
                     padding: '10px 12px',
@@ -1047,32 +947,7 @@ export function UploadPage() {
                       .filter((s) => s.list_type === 'EXISTING_CUSTOMER' || s.list_type === 'PRIOR_RESPONDER')
                       .map((s) => {
                         const checked = selectedActiveSuppIds.includes(s.id)
-                        const partnerCampaigns = campaigns.filter(
-    (c) => !partnerId || c.partner_id === Number(partnerId) || c.partner_id == null,
-  )
-
-  useEffect(() => {
-    if (!partnerId) return
-    const first = campaigns.find((c) => c.partner_id === Number(partnerId))
-    if (selectedCampaignId) {
-      const stillValid = campaigns.some(
-        (c) => String(c.id) === selectedCampaignId && (c.partner_id === Number(partnerId) || c.partner_id == null),
-      )
-      if (!stillValid) {
-        setSelectedCampaignId(first ? String(first.id) : '')
-        if (first) {
-          setCampaignCode(first.campaign_code)
-          setProductCode(first.product_code)
-        }
-      }
-    } else if (first && !searchParams.get('intake_id')) {
-      setSelectedCampaignId(String(first.id))
-      setCampaignCode(first.campaign_code)
-      setProductCode(first.product_code)
-    }
-  }, [partnerId, campaigns])
-
-  return (
+                        return (
                           <label
                             key={s.id}
                             style={{ fontSize: 12, display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}
