@@ -24,6 +24,12 @@
 | **MF-E12** | Module 12: Administration, Versioning & Rules Sandbox | High | 18 |
 | **MF-E13** | Platform Foundation, Docker & AWS Terraform IaC | Highest | 18 |
 | **MF-E14** | Synthetic Data (1M+ Records), Planted-Error Manifest & E2E QA | High | 13 |
+| **MF-E15** | Visual 7-Stage Pipeline Studio, 100% Node-by-Node Execution & Custom Widgets | Highest | 34 |
+| **MF-E16** | Partner Bank Default Pipelines, S3 Auto-Run & Partner-Scoped Intake/Job UX | Highest | 21 |
+| **MF-E17** | AI / ML Intelligence (IsolationForest, TF-IDF Fuzzy CASS, US-State Propensity) | High | 21 |
+| **MF-E18** | Seed & Decoy QA, Hygiene Diff, 50-State Heatmap & Compliance Reporting | High | 13 |
+| **MF-E19** | Dual-RDS + S3 Reference & Seed/Decoy Data Lake Compatibility | High | 13 |
+| **MF-E20** | 300-Test Playwright E2E Suite, Security Sandboxes & Live Demo Readiness | Highest | 13 |
 
 ---
 
@@ -415,3 +421,186 @@
 - **Acceptance Criteria:**
   - `docs/qa/PLANTED_ERRORS_MANIFEST.md` documents exact counts planted per partner and error type.
   - Automated `pytest` suite verifies unit rules, RBAC/maker-checker, S3 auto-intake, and 1M-row pipeline accuracy against the planted manifest.
+
+---
+
+## MF-E15: Visual 7-Stage Pipeline Studio, 100% Node-by-Node Execution & Custom Widgets
+**Goal:** Deliver a full interactive flowchart pipeline designer with 100% top-to-bottom node-by-node execution order, custom Python/SQL widget sandboxing, and version archive governance.
+
+### MF-97: Add `7. Universe Assembly` Cross-Sell Widget & Inspector Explanation Card
+- **Branch / Commit:** `feat/MF-97-universe-assembly-cross-sell-and-widget-card` (`6bc5ba5`, PR #126) | **Story Points:** 5 | **Priority:** High | **Status:** DONE
+- **Summary:** As a Campaign Manager, I want to optionally merge non-product CRM customers into a prospect run for cross-sell campaigns and see an inline explanation card in the Pipeline Designer inspector.
+- **In Scope:** `universe_assembly` canonical widget (`include_non_product_clients`, `max_crm_append`), CRM query (`product_code != run.product_code`), and inspector explanation card.
+- **Out of Scope:** External third-party CRM API webhooks outside `crm_customer_feed`.
+- **Acceptance Criteria:**
+  - **Given** `7. Universe Assembly` is enabled with `include_non_product_clients = true`,
+  - **When** the pipeline executes,
+  - **Then** eligible `crm_customer_feed` rows not holding `run.product_code` are appended (up to `max_crm_append`) without duplicating existing CSV records.
+
+### MF-98: Complete Backend Wiring for File Upload, Date Format, Control Holdout, Seed Injection & Fulfillment QC
+- **Branch / Commit:** `feat/MF-98-backend-completeness-and-widget-wiring` (`93c4deb`, PR #128) | **Story Points:** 8 | **Priority:** Highest | **Status:** DONE
+- **Summary:** As a Data Engineer, I want every canonical widget (`file_upload`, `date_format`, `control_holdout`, `sd_file_build`, `fulfillment_qc`) wired with real backend execution logic.
+- **In Scope:** End-to-end execution of all 18 canonical widgets in `run_service.py` and `widget_service.py`.
+- **Out of Scope:** Legacy Java execution mode (removed).
+- **Acceptance Criteria:**
+  - **Given** any canonical widget is toggled or configured on a pipeline,
+  - **When** a run executes,
+  - **Then** its settings directly drive backend transformations, holdouts, seed injection, and QC checks.
+
+### MF-107: Enhance Widget Registry Card Grid, Fix UploadPage Warning Flash & Optimize Jobs Overview
+- **Branch / Commit:** `feat/MF-107-widget-registry-ui-job-flash-overview-speed` (`c9dd761`, PR #146) | **Story Points:** 5 | **Priority:** Medium | **Status:** DONE
+- **Summary:** As an Operator, I want a clean card-grid Widget Registry, zero spurious warning flashes on `/upload`, and fast Jobs Overview loading.
+- **In Scope:** `WidgetsPage.tsx` grid UI, `UploadPage.tsx` warning state fix, `RunsPage` query optimization.
+- **Out of Scope:** Widget billing/marketplace metering.
+- **Acceptance Criteria:**
+  - **Given** `/widgets`, `/upload`, and `/` load in the browser,
+  - **When** navigating between partner banks,
+  - **Then** `/upload` shows no false warning banner and `/` renders within sub-second API latency.
+
+### MF-108: Dynamic Pipeline Execution Map Cards per Job Run (`RunDetailPage.tsx`)
+- **Branch / Commit:** `feat/MF-108-dynamic-pipeline-cards-per-run` (`199c525`, PR #150) | **Story Points:** 5 | **Priority:** High | **Status:** DONE
+- **Summary:** As an Analyst, I want `/runs/:id` to dynamically render the exact pipeline execution map for the pipeline that executed that job.
+- **In Scope:** `RunResponse.pipeline_id` / `pipeline_name` resolution and dynamic execution cards in `RunDetailPage.tsx`.
+- **Out of Scope:** Editing historical pipeline snapshots from `/runs/:id`.
+- **Acceptance Criteria:**
+  - **Given** a run executed on a custom partner pipeline,
+  - **When** opening `/runs/:id`,
+  - **Then** the Pipeline Execution Map displays the exact active nodes and step metrics for that run's pipeline.
+
+### MF-110 & MF-112: 100% Node-by-Node Visual Flowchart Execution Order
+- **Branch / Commit:** `feat/MF-110-visual-order-pipeline-execution` (`4986821`, PR #154) → `feat/MF-112-100pct-node-by-node-visual-execution` (`88285d3`, PR #158) | **Story Points:** 13 | **Priority:** Highest | **Status:** DONE
+- **Summary:** As a Pipeline Designer, I want dragging/reordering any widget (CASS, NCOA, State Filter, Deduplication, Suppression, Custom Python/SQL) to execute in the exact top-to-bottom visual order shown on the canvas.
+- **In Scope:** Refactoring `execute_pipeline_for_run` in `run_service.py` to iterate `sorted(nodes_json, key=order)` dynamically across Steps 2–6.
+- **Out of Scope:** Reordering locked Stage 1 `File Upload` and `File Standardisation` gates.
+- **Acceptance Criteria:**
+  - **Given** `NCOA` is placed above `CASS` (or `Deduplication` above `Suppression`) in `PartnerPipeline.nodes_json`,
+  - **When** a job runs on that pipeline,
+  - **Then** `run_step_metrics` and `/runs/:id` Pipeline Execution Map execute and record in that exact visual order.
+
+### MF-111 & MF-113: Compact Inspector, Locked Stage 1 Intake Gates & Custom Widget Archive/Delete
+- **Branch / Commit:** `feat/MF-111-clean-inspector-and-partner-context` (`340cf1f`, PR #156) → `feat/MF-113-custom-widget-archive-delete-and-lock-intake` (`174e827`, PR #160) | **Story Points:** 5 | **Priority:** High | **Status:** DONE
+- **Summary:** As an Admin, I want `1. File Upload` and `2. File Standardisation` locked as required Stage 1 gates with S3 landing folder context, and the ability to archive/permanently delete custom widgets (while protecting canonical widgets).
+- **In Scope:** `PipelineDesignerPage.tsx` locked Stage 1 UI, `WidgetsPage.tsx` & `VersionsArchivePage.tsx` archive/delete endpoints (`widgets.py`, `versions.py`).
+- **Out of Scope:** Deleting built-in canonical widgets (`1..18`).
+- **Acceptance Criteria:**
+  - **Given** a custom Python/SQL widget is created and archived,
+  - **When** an Admin views `/versions`,
+  - **Then** it can be inspected (`ⓘ Details`) and permanently deleted, while canonical widgets return a guard error if deletion is attempted.
+
+### MF-118: Initialize Baseline `std_*` / `zip5` Columns for Arbitrary Visual Node Orders
+- **Branch / Commit:** `fix/MF-118-init-std-columns-for-any-visual-order` (`8984564`, PR #170) | **Story Points:** 3 | **Priority:** Highest | **Status:** DONE
+- **Summary:** As a Pipeline Engine, I want baseline `std_first_name`, `std_last_name`, `std_address_line_1`, `std_city`, `std_state`, `zip5`, `zip4`, `dpv_status`, and `ncoa_updated` columns initialized right after Intake so placing `NCOA`, `Deduplication`, or `Suppression` before `CASS` never raises `ColumnNotFoundError`.
+- **In Scope:** Pre-loop column initialization in `run_service.py`.
+- **Out of Scope:** Changing CASS standardization output values when `CASS` runs later.
+- **Acceptance Criteria:**
+  - **Given** a pipeline where `NCOA` runs before `CASS`,
+  - **When** a CSV is processed,
+  - **Then** the run completes without `ColumnNotFoundError` and `RunDetailPage` displays the reordered execution map.
+
+---
+
+## MF-E16: Partner Bank Default Pipelines, S3 Auto-Run & Partner-Scoped Intake/Job UX
+**Goal:** Give every partner bank a live RDS-backed default pipeline for both direct runs and S3 auto-intake, and streamline File Intake → New Job without duplicate or confusing UI controls.
+
+### MF-99, MF-100, MF-102, MF-104: Bank Active Pipelines Hub & RDS Default Pipeline Routing
+- **Branch / Commit:** `feat/MF-99` (`7a31c2c`) → `feat/MF-100` (`b33dd8e`) → `feat/MF-102` (`810dd77`) → `fix/MF-104` (`bf66bd8`) | **Story Points:** 8 | **Priority:** Highest | **Status:** DONE
+- **Summary:** As a Data Ops Engineer, I want a dedicated `/bank-pipelines` page mapping each Partner Bank to its active default pipeline in RDS (`partners.default_pipeline_id`) for both Direct Runs and 60s SQS S3 Auto-Intake.
+- **In Scope:** `BankPipelinesPage.tsx`, `/api/v1/pipelines` default-selection endpoints, S3 auto-intake pipeline resolution, readable Version Details modal.
+- **Out of Scope:** Cross-bank shared pipeline editing without bank selection.
+- **Acceptance Criteria:**
+  - **Given** an Admin switches a bank's active default pipeline on `/bank-pipelines`,
+  - **When** a direct run or S3 `inbox/` drop arrives for that bank without an explicit `pipeline_id`,
+  - **Then** the run executes using that bank's selected RDS default pipeline.
+
+### MF-109, MF-114, MF-115, MF-116, MF-117: Clean Partner-Scoped Campaigns & New Job / Intake Simplification
+- **Branch / Commit:** `feat/MF-109` (`e92dac7`) → `feat/MF-114` (`cc34f01`) → `feat/MF-115` (`f7120d0`) → `fix/MF-116` (`5139fba`) → `feat/MF-117` (`7bb28a5`) | **Story Points:** 8 | **Priority:** High | **Status:** DONE
+- **Summary:** As an Operator, I want Campaign dropdowns on both `/intake` and `/upload` filtered strictly by the selected Partner Bank, and `/upload` cleanly focused on single-job launch without confusing Parallel Batch toggles.
+- **In Scope:** `IntakePage.tsx` & `UploadPage.tsx` partner-scoped campaign filtering, React hook cleanup (`MF-116`), Parallel Batch UI removal (`MF-117`).
+- **Out of Scope:** Multi-file batch UI on `/upload` (removed per UX review).
+- **Acceptance Criteria:**
+  - **Given** a Partner Bank is selected on `/intake` or `/upload`,
+  - **When** opening the Target/Managed Campaign dropdown,
+  - **Then** only campaigns belonging to that Partner Bank appear and `/upload` renders cleanly without errors.
+
+---
+
+## MF-E17: AI / ML Intelligence (IsolationForest, TF-IDF Fuzzy CASS, US-State Propensity)
+**Goal:** Embed trained, reproducible scikit-learn ML models into the pipeline and DBM reporting portal, and continuously improve accuracy on expanded datasets.
+
+### MF-106 & MF-119: Train & Bombard All 3 AI/ML Models (`IsolationForest`, `TF-IDF CASS`, `HistGradientBoosting`)
+- **Branch / Commit:** `feat/MF-106-beta-ai-anomaly-and-fuzzy-cass` (`0601223`, PR #144) → `feat/MF-119-retrain-ml-models-bombarded-data` (`429b858`) | **Story Points:** 13 | **Priority:** High | **Status:** DONE
+- **Summary:** As an ML Engineer, I want standalone training scripts in `backend/ml_training/` bombarding all 3 models with high-volume data so pre-print fraud detection, fuzzy address repair, and state propensity scoring achieve high accuracy.
+- **In Scope:**
+  - `file_anomaly_iforest.joblib` (`5,000` normal + `1,000` anomaly profiles → `Precision=0.9091`, `Recall=1.0000`, `F1=0.9524`).
+  - `fuzzy_cass_tfidf.joblib` (`691` unique USPS CASS rows, `char_wb (2,5)` → `92.5%` typo recovery `185/200`).
+  - `us_state_propensity_model.joblib` (`400,000` US 50-state + DC records → `ROC-AUC=0.8443`, `Accuracy=0.7817`).
+- **Out of Scope:** Real-time per-row LLM API calls (replaced by local `joblib` inference for sub-second 1M+ throughput).
+- **Acceptance Criteria:**
+  - **Given** the training scripts in `backend/ml_training/` run and export `.joblib` artifacts,
+  - **When** `ai_beta_service.py` and `ai_propensity_service.py` score runs,
+  - **Then** AI Risk Score, fuzzy CASS repairs, and 50-state ML probabilities execute locally with passing `pytest` coverage.
+
+---
+
+## MF-E18: Seed & Decoy QA, Hygiene Diff, 50-State Heatmap & Compliance Reporting
+**Goal:** Provide client-verifiable mail-house QA PDFs, address hygiene diff visibility, and outcome-calibrated DBM reports.
+
+### MF-101 & MF-105: Conditional Seed & Decoy QA PDF + SES Email + Approvals Polish
+- **Branch / Commit:** `feat/MF-101-seed-decoy-qa-pdf-and-email` (`8a0b3b8`, PR #134) → `feat/MF-105-ui-polish-seed-qa-pipeline-id-approvals` (`1a7b85c`, PR #142) | **Story Points:** 8 | **Priority:** High | **Status:** DONE
+- **Summary:** As a DBM / QA Lead, I want `seed_decoy_qa_report.pdf` generated, attached to SES emails, and surfaced as a download button on `/runs/:id` only when `14. Seed / Decoy QA` is enabled in the pipeline.
+- **In Scope:** `certificate_service.py`, `notification_service.py`, `RunDetailPage.tsx` conditional PDF button, `ApprovalsPage.tsx` one-click Approve & Publish.
+- **Out of Scope:** Generating Seed QA PDFs for runs where `sd_file_build` is disabled.
+- **Acceptance Criteria:**
+  - **Given** a run executes with `14. Seed / Decoy QA` enabled,
+  - **When** the run completes,
+  - **Then** `has_seed_decoy_qa = true`, `/runs/:id` shows **Download Seed & Decoy QA PDF**, and the PDF is attached to the notification email.
+
+---
+
+## MF-E19: Dual-RDS + S3 Reference & Seed/Decoy Data Lake Compatibility
+**Goal:** Enable S3 data lake buckets (`marketflow-dev-reference` and `marketflow-dev-seed-decoy`) to work dynamically alongside PostgreSQL RDS without breaking existing RDS-backed workflows.
+
+### MF-121: Wire `s3_bucket_reference` (`cass/` & `ncoa/`) Dynamic Overlay with RDS
+- **Branch / Commit:** `feat/MF-121-wire-s3-reference-overlay` (`5dfa526`, merged `b110d00`) | **Story Points:** 5 | **Priority:** High | **Status:** DONE
+- **Summary:** As a Data Ops Engineer, I want `.csv` and `.parquet` files uploaded under `cass/` or `ncoa/` in `marketflow-dev-reference` to merge dynamically with RDS `address_reference` and `movers_reference` at runtime.
+- **In Scope:** `_load_s3_reference_overlay` in `run_service.py`, `test_s3_reference_overlay.py`.
+- **Out of Scope:** Modifying existing RDS tables when S3 reference bucket is empty.
+- **Acceptance Criteria:**
+  - **Given** a CSV or Parquet reference file is placed in `s3://marketflow-dev-reference/cass/` or `ncoa/`,
+  - **When** a pipeline run loads CASS/NCOA reference data,
+  - **Then** S3 records merge cleanly with RDS records (`keep="last"` deduplication).
+
+### MF-122 & MF-123: Create `marketflow-dev-seed-decoy` S3 Bucket & Randomly Sample RDS + S3 FMG Seeds into `final_mail_file.csv`
+- **Branch / Commit:** `feat/MF-122-seed-decoy-s3-bucket` (`f7d539a`, merged `5ca0ff3`) → `MF-123` (`834d829`) | **Story Points:** 8 | **Priority:** High | **Status:** DONE
+- **Summary:** As a QA Engineer, I want a dedicated `marketflow-dev-seed-decoy` S3 bucket compatible with `seed_decoy_addresses` in RDS so FMG postal seed addresses from both sources are randomly sampled and injected into `final_mail_file.csv`.
+- **In Scope:** AWS S3 bucket `marketflow-dev-seed-decoy`, `infra/terraform/main.tf` (`S3_BUCKET_SEED_DECOY`), `config.py`, `_load_seed_decoy_addresses` (`random.sample`), E2E CSV test.
+- **Out of Scope:** Hardcoding seed addresses in application code.
+- **Acceptance Criteria:**
+  - **Given** FMG postal seed records exist in RDS and/or `s3://marketflow-dev-seed-decoy/`,
+  - **When** `14. Seed / Decoy QA` runs with `seed_count > 0`,
+  - **Then** seeds are randomly sampled across RDS + S3 and written into `final_mail_file.csv` with `SEED-*` IDs and `seed_decoy_qa_report.pdf`.
+
+---
+
+## MF-E20: 300-Test Playwright E2E Suite, Security Sandboxes & Live Demo Readiness
+**Goal:** Achieve full automated E2E coverage (300 tests across all roles, workflows, and security boundaries), harden AST/SQL sandboxes, and document 1M-record SLA proof.
+
+### MF-120: 1,050,000-Record 30-Minute SLA Architecture, Test Code & Benchmark Proof
+- **Branch / Commit:** `docs(MF-120)` (`618f6ea`) | **Story Points:** 3 | **Priority:** High | **Status:** DONE
+- **Summary:** As a Solutions Architect, I want verified documentation proving how MarketFlow processes 1M+ records well inside a 30-minute SLA (`17.70s` Polars benchmark; `~0.5–1.5 min` single 1M job).
+- **In Scope:** `docs/qa/POC_1M_30MIN_ARCHITECTURE_AND_RESULTS.md`, fresh `test_synthetic_1m_benchmark.py` execution.
+- **Out of Scope:** Multi-node Spark/EMR cluster provisioning.
+- **Acceptance Criteria:**
+  - **Given** `test_synthetic_1m_benchmark.py` runs with `1,050,000` records,
+  - **When** `POC_1M_30MIN_ARCHITECTURE_AND_RESULTS.md` is reviewed,
+  - **Then** it includes the architecture budget, full test source code, and verbatim observed `1 passed in 17.91s` output.
+
+### MF-124: 300-Test Playwright E2E Suite & Python AST Import/Call Sandbox Hardening
+- **Branch / Commit:** `fix(MF-124)` (`12329e0`) | **Story Points:** 8 | **Priority:** Highest | **Status:** DONE
+- **Summary:** As a QA Lead, I want 300 Playwright E2E tests covering all 4 RBAC roles, 50 custom pipelines, negative intake, zero-trust `401` guards, and SQL/Python sandbox security—plus strict Python AST import/call validation in `/api/v1/widgets/validate-code`.
+- **In Scope:** `MARKETFLOW_E2E/tests/01..08` (300 tests including `Flows 16–50`), AST allowlist (`datetime`, `math`, `polars`, `re`) and dangerous-call blocklist (`eval`, `exec`, `open`, `__import__`, `compile`) in `widgets.py`.
+- **Out of Scope:** Third-party penetration testing outside MarketFlow API/UI.
+- **Acceptance Criteria:**
+  - **Given** `import os` or `import subprocess` is submitted to `POST /api/v1/widgets/validate-code`,
+  - **When** the AST validator inspects the code,
+  - **Then** it returns `valid = false` with a clear disallowed-import message, while valid Polars `transform(df, settings)` returns `valid = true`.
