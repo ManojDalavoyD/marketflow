@@ -178,7 +178,11 @@ def step_intake_and_map(
         "phone",
         "partner_record_date",
     ]
-    missing_exprs = [pl.lit(None).cast(pl.Utf8).alias(c) for c in canonical_cols if c not in df.columns]
+    missing_exprs = [
+        (pl.lit(None).cast(pl.Int32) if c == "age" else pl.lit(None).cast(pl.Utf8)).alias(c)
+        for c in canonical_cols
+        if c not in df.columns
+    ]
     if missing_exprs:
         df = df.with_columns(missing_exprs)
 
