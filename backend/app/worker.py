@@ -42,7 +42,7 @@ celery_app.conf.update(
 
 @celery_app.task(name="app.worker.execute_run_task")
 def execute_run_task(run_id: int, override_stop: bool = False) -> dict[str, str | int]:
-    from app.models.run import Run
+    from app.models.run import Run, RunStatusEnum
     from app.services.run_service import execute_pipeline_for_run
 
     db = SessionLocal()
@@ -50,8 +50,19 @@ def execute_run_task(run_id: int, override_stop: bool = False) -> dict[str, str 
         run = db.query(Run).filter(Run.id == run_id).first()
         if run is None:
             return {"status": "not_found", "run_id": run_id}
+        run.status = RunStatusEnum.RUNNING
+        db.commit()
+        db.refresh(run)
         result = execute_pipeline_for_run(db, run=run, actor=None, override_stop=override_stop)
         return {"run_id": result.id, "status": result.status.value}
+    except Exception as exc:
+        db.rollback()
+        r_err = db.query(Run).filter(Run.id == run_id).first()
+        if r_err is not None and r_err.status in (RunStatusEnum.QUEUED, RunStatusEnum.RUNNING):
+            r_err.status = RunStatusEnum.FAILED
+            r_err.intake_rejection_reason = f"EXECUTION_ERROR: {str(exc)[:240]}"
+            db.commit()
+        return {"run_id": run_id, "status": "FAILED", "error": str(exc)[:240]}
     finally:
         db.close()
 
