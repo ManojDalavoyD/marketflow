@@ -113,6 +113,7 @@ def _load_s3_reference_overlay(prefix: str, schema: dict[str, pl.DataType]) -> p
 
 def _load_seed_decoy_addresses(db: Session, partner_id: int, limit: int) -> list[Any]:
     """Load Seed/Decoy postal addresses from RDS (seed_decoy_addresses) + s3_bucket_seed_decoy."""
+    import random
     from types import SimpleNamespace
 
     rds_rows = (
@@ -171,7 +172,11 @@ def _load_seed_decoy_addresses(db: Session, partner_id: int, limit: int) -> list
                 )
             )
             s3_idx += 1
-    return results[:limit] if limit > 0 else []
+    if limit <= 0:
+        return []
+    if len(results) <= limit:
+        return results
+    return random.sample(results, limit)
 
 
 def _load_active_address_ref_df(db: Session) -> pl.DataFrame:
