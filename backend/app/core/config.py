@@ -34,6 +34,7 @@ class Settings(BaseSettings):
     s3_bucket_raw: str = "marketflow-raw"
     s3_bucket_outputs: str = "marketflow-outputs"
     s3_bucket_reference: str = "marketflow-reference"
+    s3_bucket_seed_decoy: str = "marketflow-dev-seed-decoy"
     sqs_intake_queue_url: str = ""
 
     notification_backend: str = "smtp"
