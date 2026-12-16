@@ -164,6 +164,36 @@ def validate_widget_code(
                 runtime_target="Polars Worker (Python 3.11 + Arrow)",
                 message=f"Python syntax error at line {exc.lineno}: {exc.msg}",
             )
+        allowed_imports = {"polars", "re", "math", "datetime"}
+        forbidden_calls = {"eval", "exec", "open", "__import__", "compile"}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    root_mod = alias.name.split(".")[0]
+                    if root_mod not in allowed_imports:
+                        return WidgetCodeValidateResponse(
+                            valid=False,
+                            execution_mode=payload.execution_mode,
+                            runtime_target="Polars Worker (Python 3.11 + Arrow)",
+                            message=f"Disallowed import '{alias.name}'. Only {sorted(allowed_imports)} are permitted.",
+                        )
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                root_mod = node.module.split(".")[0]
+                if root_mod not in allowed_imports:
+                    return WidgetCodeValidateResponse(
+                        valid=False,
+                        execution_mode=payload.execution_mode,
+                        runtime_target="Polars Worker (Python 3.11 + Arrow)",
+                        message=f"Disallowed import from '{node.module}'. Only {sorted(allowed_imports)} are permitted.",
+                    )
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in forbidden_calls:
+                return WidgetCodeValidateResponse(
+                    valid=False,
+                    execution_mode=payload.execution_mode,
+                    runtime_target="Polars Worker (Python 3.11 + Arrow)",
+                    message=f"Forbidden built-in call '{node.func.id}()' is blocked in custom Python widgets.",
+                )
+
         has_transform = any(
             isinstance(node, ast.FunctionDef) and node.name == "transform"
             for node in tree.body
