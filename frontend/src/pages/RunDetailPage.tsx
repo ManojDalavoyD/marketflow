@@ -133,6 +133,17 @@ const WIDGET_TO_STEP_NAME: Record<string, string> = {
   letter_shop_output: 'selection',
 }
 
+const SUPPRESSION_WIDGET_REASONS: Record<string, (code: string) => boolean> = {
+  member_match: () => false,
+  prospect_member_split: (code) => code === 'SUPP_PROSPECT_ONLY' || code === 'SUPP_MEMBER_SPLIT',
+  global_drops: (code) => code === 'SUPP_DO_NOT_MAIL' || code === 'SUPP_DECEASED',
+  state_filter: (code) => code === 'SUPP_REGULATORY_STATE_EXCLUSION',
+  client_suppression: (code) =>
+    code !== 'SUPP_DO_NOT_MAIL' &&
+    code !== 'SUPP_DECEASED' &&
+    code !== 'SUPP_REGULATORY_STATE_EXCLUSION',
+}
+
 function isCassStandardized(rec: JobRecord): boolean {
   const intakeStep = (rec.step_trail || []).find((s) => s.step === 'intake')
   const cassStep = (rec.step_trail || []).find((s) => s.step === 'postal_cass')
@@ -366,7 +377,18 @@ export function RunDetailPage() {
                   const m =
                     metricsByStep.get(customKey) ||
                     (mappedStepName ? metricsByStep.get(mappedStepName) : undefined)
-                  const reasons = Object.entries(m?.reason_counts || {})
+                  const allReasons = Object.entries(m?.reason_counts || {})
+                  const suppFilter =
+                    mappedStepName === 'suppression' && !metricsByStep.has(customKey)
+                      ? SUPPRESSION_WIDGET_REASONS[node.widget_key]
+                      : undefined
+                  const reasons = suppFilter ? allReasons.filter(([k]) => suppFilter(k)) : allReasons
+                  const cardDropCount = suppFilter
+                    ? reasons.reduce((sum, [, v]) => sum + Number(v || 0), 0)
+                    : (m?.rejected_count ?? 0)
+                  const cardPassCount = suppFilter
+                    ? Math.max(0, (m?.in_count ?? 0) - cardDropCount)
+                    : (m?.passed_count ?? 0)
                   const isBeta = node.widget_key.startsWith('ai_') || (node.widget_name || '').includes('[BETA]')
                   const isCustom = node.execution_mode === 'PYTHON' || node.execution_mode === 'SQL'
                   return (
@@ -417,9 +439,9 @@ export function RunDetailPage() {
                         <>
                           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
                             <span>In: <strong>{m.in_count}</strong></span>
-                            <span style={{ color: 'var(--color-success)' }}>Pass: <strong>{m.passed_count}</strong></span>
-                            <span style={{ color: m.rejected_count > 0 ? 'var(--color-danger)' : 'var(--color-text-secondary)' }}>
-                              Drop: <strong>{m.rejected_count}</strong>
+                            <span style={{ color: 'var(--color-success)' }}>Pass: <strong>{cardPassCount}</strong></span>
+                            <span style={{ color: cardDropCount > 0 ? 'var(--color-danger)' : 'var(--color-text-secondary)' }}>
+                              Drop: <strong>{cardDropCount}</strong>
                             </span>
                           </div>
                           {node.widget_key === 'universe_assembly' && (() => {
