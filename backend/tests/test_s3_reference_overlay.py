@@ -86,3 +86,74 @@ def test_seed_decoy_merges_rds_and_s3_bucket() -> None:
     finally:
         store.delete_object(settings.s3_bucket_seed_decoy, seed_key)
         db.close()
+
+
+def test_seed_decoy_end_to_end_run_injects_s3_seed_into_final_csv() -> None:
+    from datetime import date
+
+    from app.models.partner import Partner
+    from app.services.run_service import create_run_from_bytes, execute_pipeline_for_run
+
+    settings = get_settings()
+    init_db()
+    db = SessionLocal()
+    store = get_storage_backend()
+    seed_key = f"seeds/e2e_fmg_{uuid.uuid4().hex[:8]}.csv"
+    try:
+        seed_csv = (
+            "partner_id,first_name,last_name,address_line_1,city,state,zip5,seed_tag\n"
+            ",FMG,POSTAL,777 FMG SEED WAY,CHICAGO,IL,60601,FMG_E2E_01\n"
+        ).encode("utf-8")
+        store.put_bytes(settings.s3_bucket_seed_decoy, seed_key, seed_csv, content_type="text/csv")
+
+        from app.services.widget_service import get_effective_pipeline_for_partner
+
+        partner = db.query(Partner).first()
+        assert partner is not None
+        pipe = get_effective_pipeline_for_partner(db, partner.id)
+        if pipe and pipe.nodes_json:
+            new_nodes = []
+            found_sd = False
+            for n in pipe.nodes_json:
+                nc = dict(n)
+                if nc.get("widget_key") == "sd_file_build":
+                    nc["enabled"] = True
+                    nc["settings_override"] = {"seed_count": 10, "seed_prefix": "SEED"}
+                    found_sd = True
+                new_nodes.append(nc)
+            if not found_sd:
+                new_nodes.append(
+                    {
+                        "node_id": "node_sd_file_build",
+                        "widget_key": "sd_file_build",
+                        "enabled": True,
+                        "order": len(new_nodes) + 1,
+                        "settings_override": {"seed_count": 10, "seed_prefix": "SEED"},
+                    }
+                )
+            pipe.nodes_json = new_nodes
+            db.commit()
+
+        raw_csv = (
+            "FNAME,LNAME,ADDR1,CITY,ST,ZIP,DOB,EMAIL\n"
+            "Alice,Morgan,600 CONGRESS AVE,AUSTIN,TX,78701,1985-04-12,alice@example.com\n"
+        ).encode("utf-8")
+        run = create_run_from_bytes(
+            db,
+            partner_id=partner.id,
+            campaign_code="E2E_SEED_S3",
+            product_code="TERM_LIFE",
+            received_date=date(2026, 12, 16),
+            file_name="e2e_seed_s3.csv",
+            raw_bytes=raw_csv,
+            file_format="csv",
+            actor=None,
+        )
+        res = execute_pipeline_for_run(db, run=run, actor=None)
+        assert res.mail_output_key
+        mail_csv = store.get_bytes(settings.s3_bucket_outputs, res.mail_output_key).decode("utf-8")
+        assert "777 FMG SEED WAY" in mail_csv
+        assert "SEED-S3-" in mail_csv
+    finally:
+        store.delete_object(settings.s3_bucket_seed_decoy, seed_key)
+        db.close()
