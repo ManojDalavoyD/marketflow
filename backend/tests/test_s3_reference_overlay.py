@@ -6,7 +6,11 @@ import polars as pl
 from app.core.config import get_settings
 from app.db.init_db import init_db
 from app.db.session import SessionLocal
-from app.services.run_service import _load_active_address_ref_df, _load_active_movers_ref_df
+from app.services.run_service import (
+    _load_active_address_ref_df,
+    _load_active_movers_ref_df,
+    _load_seed_decoy_addresses,
+)
 from app.services.storage import get_storage_backend
 
 
@@ -56,4 +60,29 @@ def test_s3_reference_overlay_merges_cass_and_ncoa_with_rds() -> None:
     finally:
         store.delete_object(settings.s3_bucket_reference, cass_key)
         store.delete_object(settings.s3_bucket_reference, ncoa_key)
+        db.close()
+
+
+def test_seed_decoy_merges_rds_and_s3_bucket() -> None:
+    settings = get_settings()
+    init_db()
+    db = SessionLocal()
+    store = get_storage_backend()
+    seed_key = f"seeds/test_seed_{uuid.uuid4().hex[:8]}.csv"
+    try:
+        base_seeds = _load_seed_decoy_addresses(db, partner_id=1, limit=50)
+        seed_csv = (
+            "partner_id,first_name,last_name,address_line_1,city,state,zip5,seed_tag\n"
+            ",FMG,POSTAL,777 FMG SEED WAY,CHICAGO,IL,60601,FMG_S3_01\n"
+            "99999,OTHER,BANK,888 OTHER ST,MIAMI,FL,33131,SKIP_ME\n"
+        ).encode("utf-8")
+        store.put_bytes(settings.s3_bucket_seed_decoy, seed_key, seed_csv, content_type="text/csv")
+
+        merged = _load_seed_decoy_addresses(db, partner_id=1, limit=50)
+        addrs = {s.address_line_1 for s in merged}
+        assert len(merged) == len(base_seeds) + 1
+        assert "777 FMG SEED WAY" in addrs
+        assert "888 OTHER ST" not in addrs
+    finally:
+        store.delete_object(settings.s3_bucket_seed_decoy, seed_key)
         db.close()

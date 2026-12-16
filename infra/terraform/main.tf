@@ -164,7 +164,7 @@ resource "aws_kms_key" "marketflow" {
 }
 
 locals {
-  buckets = ["landing", "raw", "outputs", "reference"]
+  buckets = ["landing", "raw", "outputs", "reference", "seed-decoy"]
 }
 
 resource "aws_s3_bucket" "buckets" {
@@ -459,6 +459,7 @@ resource "aws_ecs_task_definition" "api" {
       { name = "S3_BUCKET_RAW", value = aws_s3_bucket.buckets["raw"].id },
       { name = "S3_BUCKET_OUTPUTS", value = aws_s3_bucket.buckets["outputs"].id },
       { name = "S3_BUCKET_REFERENCE", value = aws_s3_bucket.buckets["reference"].id },
+      { name = "S3_BUCKET_SEED_DECOY", value = aws_s3_bucket.buckets["seed-decoy"].id },
       { name = "SQS_INTAKE_QUEUE_URL", value = aws_sqs_queue.intake_events.url },
       { name = "DATA_RETENTION_DAYS", value = tostring(var.data_retention_days) },
       { name = "NOTIFICATION_BACKEND", value = "ses" },
@@ -580,6 +581,7 @@ resource "aws_ecs_task_definition" "worker" {
       { name = "S3_BUCKET_RAW", value = aws_s3_bucket.buckets["raw"].id },
       { name = "S3_BUCKET_OUTPUTS", value = aws_s3_bucket.buckets["outputs"].id },
       { name = "S3_BUCKET_REFERENCE", value = aws_s3_bucket.buckets["reference"].id },
+      { name = "S3_BUCKET_SEED_DECOY", value = aws_s3_bucket.buckets["seed-decoy"].id },
       { name = "SQS_INTAKE_QUEUE_URL", value = aws_sqs_queue.intake_events.url },
       { name = "NOTIFICATION_BACKEND", value = "ses" },
       { name = "SES_REGION", value = var.aws_region },

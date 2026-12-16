@@ -111,6 +111,69 @@ def _load_s3_reference_overlay(prefix: str, schema: dict[str, pl.DataType]) -> p
     return pl.concat(frames, how="diagonal_relaxed") if frames else None
 
 
+def _load_seed_decoy_addresses(db: Session, partner_id: int, limit: int) -> list[Any]:
+    """Load Seed/Decoy postal addresses from RDS (seed_decoy_addresses) + s3_bucket_seed_decoy."""
+    from types import SimpleNamespace
+
+    rds_rows = (
+        db.query(SeedDecoyAddress)
+        .filter((SeedDecoyAddress.partner_id == partner_id) | (SeedDecoyAddress.partner_id.is_(None)))
+        .all()
+    )
+    results: list[Any] = list(rds_rows)
+    seen: set[tuple[str, str]] = {
+        (str(r.address_line_1 or "").strip().upper(), str(r.zip5 or "").strip())
+        for r in rds_rows
+    }
+
+    settings = get_settings()
+    store = get_storage_backend()
+    try:
+        keys = [
+            k
+            for k in store.list_keys(settings.s3_bucket_seed_decoy)
+            if k.lower().endswith((".csv", ".parquet"))
+        ]
+    except Exception:
+        keys = []
+
+    s3_idx = 1
+    for key in sorted(keys):
+        try:
+            raw = store.get_bytes(settings.s3_bucket_seed_decoy, key)
+            df = pl.read_parquet(io.BytesIO(raw)) if key.lower().endswith(".parquet") else pl.read_csv(io.BytesIO(raw))
+        except Exception:
+            continue
+        for row in df.iter_rows(named=True):
+            raw_pid = row.get("partner_id")
+            if raw_pid is not None and str(raw_pid).strip() != "":
+                try:
+                    if int(raw_pid) != partner_id:
+                        continue
+                except (TypeError, ValueError):
+                    continue
+            addr = str(row.get("address_line_1") or "").strip().upper()
+            zip5 = str(row.get("zip5") or "").strip()
+            if not addr or not zip5 or (addr, zip5) in seen:
+                continue
+            seen.add((addr, zip5))
+            results.append(
+                SimpleNamespace(
+                    id=f"S3-{s3_idx}",
+                    partner_id=partner_id if raw_pid not in (None, "") else None,
+                    first_name=str(row.get("first_name") or "QA").strip(),
+                    last_name=str(row.get("last_name") or "SEED").strip(),
+                    address_line_1=addr,
+                    city=str(row.get("city") or "").strip().upper(),
+                    state=str(row.get("state") or "").strip().upper(),
+                    zip5=zip5,
+                    seed_tag=str(row.get("seed_tag") or "S3_SEED_QA").strip(),
+                )
+            )
+            s3_idx += 1
+    return results[:limit] if limit > 0 else []
+
+
 def _load_active_address_ref_df(db: Session) -> pl.DataFrame:
     acxiom_db, should_close = open_acxiom_session(db)
     try:
@@ -1624,12 +1687,7 @@ def execute_pipeline_for_run(
         seed_cnt = int(sd_cfg.get("seed_count") or 0)
         seed_prefix = str(sd_cfg.get("seed_prefix") or "SEED").strip().upper() or "SEED"
         if seed_cnt > 0:
-            seeds = (
-                db.query(SeedDecoyAddress)
-                .filter((SeedDecoyAddress.partner_id == run.partner_id) | (SeedDecoyAddress.partner_id.is_(None)))
-                .limit(seed_cnt)
-                .all()
-            )
+            seeds = _load_seed_decoy_addresses(db, run.partner_id, seed_cnt)
             if seeds:
                 max_row_id = int(df["source_row_id"].max() or 0) if df.height > 0 else 0
                 seed_records: list[dict[str, Any]] = []
@@ -1741,12 +1799,7 @@ def execute_pipeline_for_run(
     if _widget_on("sd_file_build"):
         sd_cfg = enabled_widgets.get("sd_file_build", {})
         seed_cnt = int(sd_cfg.get("seed_count") or 0)
-        eval_seeds = (
-            db.query(SeedDecoyAddress)
-            .filter((SeedDecoyAddress.partner_id == run.partner_id) | (SeedDecoyAddress.partner_id.is_(None)))
-            .limit(max(seed_cnt, 5))
-            .all()
-        )
+        eval_seeds = _load_seed_decoy_addresses(db, run.partner_id, max(seed_cnt, 5))
         cust_in = max(0, run.total_in)
         cust_mail = max(0, run.total_mailable)
         cust_rej = max(0, run.total_rejected)
