@@ -371,6 +371,13 @@ def run_from_staged_intake(
                 actor_obj = wdb.query(User).filter(User.id == actor_id).first()
                 if r is not None:
                     execute_pipeline_for_run(wdb, run=r, actor=actor_obj)
+            except Exception as exc:
+                wdb.rollback()
+                r_err = wdb.query(Run).filter(Run.id == run_id).first()
+                if r_err is not None and r_err.status == RunStatusEnum.RUNNING:
+                    r_err.status = RunStatusEnum.FAILED
+                    r_err.intake_rejection_reason = f"EXECUTION_ERROR: {str(exc)[:240]}"
+                    wdb.commit()
             finally:
                 wdb.close()
 
