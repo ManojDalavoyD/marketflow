@@ -233,6 +233,7 @@ export function IntakePage() {
 
   async function handlePreCheck(e: FormEvent) {
     e.preventDefault()
+    if (checking) return
     if (!partnerId || !file) {
       notify('error', 'Select a partner bank and a CSV/Excel file to validate')
       return

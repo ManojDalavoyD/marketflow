@@ -96,7 +96,7 @@ def ai_suggest_column_mapping(
 
 
 @router.post("/check", response_model=IntakeCheckResponse, status_code=status.HTTP_201_CREATED)
-async def check_file_for_intake(
+def check_file_for_intake(
     partner_id: int = Form(...),
     campaign_code: str | None = Form(default=None),
     received_date: str | None = Form(default=None),
@@ -112,7 +112,7 @@ async def check_file_for_intake(
 ) -> IntakeCheck:
     """Validate an uploaded file and stage it for job creation ('File ready for intake' vs rejected)."""
     check_partner_access(current_user, partner_id)
-    raw = await file.read()
+    raw = file.file.read()
     rec = run_intake_precheck(
         db,
         partner_id=partner_id,
