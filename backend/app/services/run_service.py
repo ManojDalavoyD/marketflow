@@ -71,6 +71,46 @@ from app.services.storage import StorageBackend, compute_sha256, get_storage_bac
 from app.services.widget_service import get_effective_pipeline_for_partner, get_partner_csi_map
 
 
+def _load_s3_reference_overlay(prefix: str, schema: dict[str, pl.DataType]) -> pl.DataFrame | None:
+    """Load optional CSV/Parquet reference files from s3_bucket_reference/<prefix> to merge with RDS."""
+    settings = get_settings()
+    store = get_storage_backend()
+    try:
+        keys = [
+            k
+            for k in store.list_keys(settings.s3_bucket_reference, prefix=prefix)
+            if k.lower().endswith((".csv", ".parquet"))
+        ]
+    except Exception:
+        return None
+    if not keys:
+        return None
+
+    frames: list[pl.DataFrame] = []
+    for key in sorted(keys):
+        try:
+            raw = store.get_bytes(settings.s3_bucket_reference, key)
+            df = pl.read_parquet(io.BytesIO(raw)) if key.lower().endswith(".parquet") else pl.read_csv(io.BytesIO(raw))
+        except Exception:
+            continue
+        if df.height == 0:
+            continue
+        exprs: list[pl.Expr] = []
+        for col_name, dtype in schema.items():
+            if col_name not in df.columns:
+                exprs.append(pl.lit(None, dtype=dtype).alias(col_name))
+            elif dtype == pl.Utf8:
+                exprs.append(pl.col(col_name).cast(pl.Utf8).str.strip_chars().str.to_uppercase().alias(col_name))
+            elif dtype == pl.Boolean:
+                exprs.append(pl.col(col_name).cast(pl.Boolean, strict=False).fill_null(False).alias(col_name))
+            elif dtype == pl.Date:
+                exprs.append(pl.col(col_name).cast(pl.Utf8).str.to_date("%Y-%m-%d", strict=False).alias(col_name))
+            else:
+                exprs.append(pl.col(col_name).cast(dtype, strict=False).alias(col_name))
+        frames.append(df.select(exprs))
+    return pl.concat(frames, how="diagonal_relaxed") if frames else None
+
+
 def _load_active_address_ref_df(db: Session) -> pl.DataFrame:
     acxiom_db, should_close = open_acxiom_session(db)
     try:
@@ -92,23 +132,31 @@ def _load_active_address_ref_df(db: Session) -> pl.DataFrame:
             "is_multi_unit": pl.Boolean,
         }
         if ds is None:
-            return pl.DataFrame(schema=schema)
-        rows = acxiom_db.query(AddressReference).filter(AddressReference.dataset_id == ds.id).all()
-        if not rows:
-            return pl.DataFrame(schema=schema)
-        return pl.DataFrame(
-            [
-                {
-                    "std_address_line_1": r.std_address_line_1,
-                    "std_city": r.std_city,
-                    "std_state": r.std_state,
-                    "zip5": r.zip5,
-                    "zip4": r.zip4,
-                    "is_multi_unit": r.is_multi_unit,
-                }
-                for r in rows
-            ]
-        )
+            rds_df = pl.DataFrame(schema=schema)
+        else:
+            rows = acxiom_db.query(AddressReference).filter(AddressReference.dataset_id == ds.id).all()
+            if not rows:
+                rds_df = pl.DataFrame(schema=schema)
+            else:
+                rds_df = pl.DataFrame(
+                    [
+                        {
+                            "std_address_line_1": r.std_address_line_1,
+                            "std_city": r.std_city,
+                            "std_state": r.std_state,
+                            "zip5": r.zip5,
+                            "zip4": r.zip4,
+                            "is_multi_unit": r.is_multi_unit,
+                        }
+                        for r in rows
+                    ]
+                )
+        s3_overlay = _load_s3_reference_overlay("cass/", schema)
+        if s3_overlay is not None and s3_overlay.height > 0:
+            return pl.concat([rds_df, s3_overlay], how="diagonal_relaxed").unique(
+                subset=["std_address_line_1", "zip5"], keep="last"
+            )
+        return rds_df
     finally:
         if should_close:
             acxiom_db.close()
@@ -139,27 +187,35 @@ def _load_active_movers_ref_df(db: Session) -> pl.DataFrame:
             "move_date": pl.Date,
         }
         if ds is None:
-            return pl.DataFrame(schema=schema)
-        rows = acxiom_db.query(MoversReference).filter(MoversReference.dataset_id == ds.id).all()
-        if not rows:
-            return pl.DataFrame(schema=schema)
-        return pl.DataFrame(
-            [
-                {
-                    "std_first_name": r.std_first_name,
-                    "std_last_name": r.std_last_name,
-                    "old_std_address": r.old_std_address,
-                    "old_zip5": r.old_zip5,
-                    "new_address_line_1": r.new_address_line_1,
-                    "new_city": r.new_city,
-                    "new_state": r.new_state,
-                    "new_zip5": r.new_zip5,
-                    "new_zip4": r.new_zip4,
-                    "move_date": r.move_date,
-                }
-                for r in rows
-            ]
-        )
+            rds_df = pl.DataFrame(schema=schema)
+        else:
+            rows = acxiom_db.query(MoversReference).filter(MoversReference.dataset_id == ds.id).all()
+            if not rows:
+                rds_df = pl.DataFrame(schema=schema)
+            else:
+                rds_df = pl.DataFrame(
+                    [
+                        {
+                            "std_first_name": r.std_first_name,
+                            "std_last_name": r.std_last_name,
+                            "old_std_address": r.old_std_address,
+                            "old_zip5": r.old_zip5,
+                            "new_address_line_1": r.new_address_line_1,
+                            "new_city": r.new_city,
+                            "new_state": r.new_state,
+                            "new_zip5": r.new_zip5,
+                            "new_zip4": r.new_zip4,
+                            "move_date": r.move_date,
+                        }
+                        for r in rows
+                    ]
+                )
+        s3_overlay = _load_s3_reference_overlay("ncoa/", schema)
+        if s3_overlay is not None and s3_overlay.height > 0:
+            return pl.concat([rds_df, s3_overlay], how="diagonal_relaxed").unique(
+                subset=["std_first_name", "std_last_name", "old_std_address", "old_zip5"], keep="last"
+            )
+        return rds_df
     finally:
         if should_close:
             acxiom_db.close()
