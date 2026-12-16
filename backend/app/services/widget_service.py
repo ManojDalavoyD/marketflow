@@ -2,7 +2,6 @@
 
 import csv
 import hashlib
-import io
 import re
 from datetime import datetime, timezone
 from typing import Any
@@ -801,34 +800,46 @@ def run_intake_precheck(
     if not size_ok:
         passed_all = False
 
-    # 3. Auto-detect encoding & structure
+    # 3. Auto-detect encoding & structure (fast header-only parse + byte-level row count)
     headers: list[str] = []
     row_preview = 0
     is_xlsx = file_name.lower().endswith(".xlsx")
     if not is_xlsx and size_bytes > 0:
-        decoded_text: str | None = None
+        sample_bytes = raw_bytes[:65536]
+        decoded_sample: str | None = None
         for enc_try in ([encoding] if encoding else ["utf-8", "latin-1"]):
             try:
-                decoded_text = raw_bytes.decode(enc_try)
+                decoded_sample = sample_bytes.decode(enc_try, errors="strict")
                 used_encoding = enc_try
                 break
+            except UnicodeDecodeError:
+                try:
+                    # Handle multi-byte UTF-8 boundary at the 64KB slice edge
+                    decoded_sample = sample_bytes[:-4].decode(enc_try, errors="strict")
+                    used_encoding = enc_try
+                    break
+                except Exception:
+                    continue
             except Exception:
                 continue
 
-        if decoded_text is None:
+        if decoded_sample is None:
             checks.append({"check": "File Structure", "passed": False, "detail": "Unreadable character encoding"})
             passed_all = False
         else:
+            nl_idx = decoded_sample.find("\n")
+            first_line = (decoded_sample[:nl_idx] if nl_idx != -1 else decoded_sample).rstrip("\r")
             if not delimiter:
-                first_line = decoded_text.splitlines()[0] if decoded_text.splitlines() else ""
                 for cand in [",", "|", "\t", ";"]:
                     if cand in first_line:
                         used_delimiter = cand
                         break
-            rows = list(csv.reader(io.StringIO(decoded_text), delimiter=used_delimiter))
-            if rows:
-                headers = [h.strip() for h in rows[0]]
-                row_preview = max(0, len(rows) - 1)
+            parsed_hdr = next(csv.reader([first_line], delimiter=used_delimiter), [])
+            headers = [h.strip() for h in parsed_hdr]
+            total_lines = raw_bytes.count(b"\n")
+            if not raw_bytes.endswith(b"\n") and size_bytes > 0:
+                total_lines += 1
+            row_preview = max(0, total_lines - 1) if headers else 0
             checks.append(
                 {
                     "check": "File Structure",
@@ -925,6 +936,29 @@ def run_intake_precheck(
     std_name = f"{date_tag}_{bank_tag}_{camp_tag}"[:128]
     ttl_hours = 48 if valid_hours is None else int(valid_hours)
     expires_dt = datetime.now(timezone.utc) + timedelta(hours=ttl_hours) if ttl_hours > 0 else None
+
+    # Idempotency guard: if this exact file (partner_id + staged_storage_key) was already staged READY_FOR_INTAKE,
+    # reuse & refresh the existing record instead of creating duplicate staged rows on retries.
+    if passed_all and staged_key:
+        existing_check = (
+            db.query(IntakeCheck)
+            .filter(
+                IntakeCheck.partner_id == partner_id,
+                IntakeCheck.staged_storage_key == staged_key,
+                IntakeCheck.status == IntakeCheckStatusEnum.READY_FOR_INTAKE,
+            )
+            .order_by(IntakeCheck.id.desc())
+            .first()
+        )
+        if existing_check is not None:
+            existing_check.campaign_code = campaign_code
+            existing_check.configured_name = std_name
+            existing_check.expires_at = expires_dt
+            existing_check.is_configured_ready = bool(existing_check.is_configured_ready or ready_flag)
+            existing_check.message = msg
+            db.commit()
+            db.refresh(existing_check)
+            return existing_check
 
     rec = IntakeCheck(
         partner_id=partner_id,
