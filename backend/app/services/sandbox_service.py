@@ -9,6 +9,7 @@ from app.core.config import get_settings
 from app.models.partner import Partner, PartnerLayout
 from app.models.run import Run
 from app.pipeline.engine import (
+    IntakeError,
     evaluate_step_tolerance,
     step_deduplicate,
     step_intake_and_map,
@@ -64,9 +65,15 @@ def run_rules_sandbox(
     else:
         tolerances = base_rs.tolerances if base_rs else []
 
-    df = step_intake_and_map(
-        raw_bytes, run.file_format, layout.column_map, layout.mandatory_source_columns
-    )
+    try:
+        df = step_intake_and_map(
+            raw_bytes, run.file_format, layout.column_map, layout.mandatory_source_columns
+        )
+    except IntakeError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"{exc.code}: {exc.message}",
+        ) from exc
     sandbox_steps: list[dict[str, Any]] = []
     would_pause = False
 
