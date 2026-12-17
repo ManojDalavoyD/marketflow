@@ -164,6 +164,7 @@ export function RunDetailPage() {
   const [records, setRecords] = useState<JobRecord[]>([])
   const [aiMap, setAiMap] = useState<Record<number, AiPrediction>>({})
   const [recordTab, setRecordTab] = useState<'ALL' | 'MAILABLE' | 'REJECTED' | 'TRANSFORMED' | 'AI'>('ALL')
+  const [recordPage, setRecordPage] = useState(1)
   const [reviewAction, setReviewAction] = useState<'approve' | 'reject' | null>(null)
   const [comment, setComment] = useState('')
 
@@ -188,12 +189,20 @@ export function RunDetailPage() {
   }
 
   useEffect(loadRun, [id])
+  useEffect(() => {
+    setRecordPage(1)
+  }, [id, recordTab])
 
   const isRunning = run?.status === 'QUEUED' || run?.status === 'PENDING' || run?.status === 'RUNNING'
   useEffect(() => {
     if (!isRunning) return
     const timer = window.setInterval(loadRun, 2000)
-    return () => window.clearInterval(timer)
+    const pageSize = 25
+  const totalPages = Math.max(1, Math.ceil(visibleRecords.length / pageSize))
+  const safePage = Math.min(recordPage, totalPages)
+  const pagedRecords = visibleRecords.slice((safePage - 1) * pageSize, safePage * pageSize)
+
+  return () => window.clearInterval(timer)
   }, [isRunning, id])
 
   async function submitReview() {
@@ -250,6 +259,11 @@ export function RunDetailPage() {
     if (recordTab === 'TRANSFORMED') return isCassStandardized(r) || r.ncoa_updated
     return true
   })
+
+  const pageSize = 25
+  const totalPages = Math.max(1, Math.ceil(visibleRecords.length / pageSize))
+  const safePage = Math.min(recordPage, totalPages)
+  const pagedRecords = visibleRecords.slice((safePage - 1) * pageSize, safePage * pageSize)
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
@@ -374,7 +388,12 @@ export function RunDetailPage() {
           const metricsByStep = new Map(run.step_metrics.map((m) => [m.step_name, m]))
 
           if (activeNodes.length > 0) {
-            return (
+            const pageSize = 25
+  const totalPages = Math.max(1, Math.ceil(visibleRecords.length / pageSize))
+  const safePage = Math.min(recordPage, totalPages)
+  const pagedRecords = visibleRecords.slice((safePage - 1) * pageSize, safePage * pageSize)
+
+  return (
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 12 }}>
                 {activeNodes.map((node, idx) => {
                   const customKey = `custom_${node.widget_key}`
@@ -396,7 +415,12 @@ export function RunDetailPage() {
                     : (m?.passed_count ?? 0)
                   const isBeta = node.widget_key.startsWith('ai_') || (node.widget_name || '').includes('[BETA]')
                   const isCustom = node.execution_mode === 'PYTHON' || node.execution_mode === 'SQL'
-                  return (
+                  const pageSize = 25
+  const totalPages = Math.max(1, Math.ceil(visibleRecords.length / pageSize))
+  const safePage = Math.min(recordPage, totalPages)
+  const pagedRecords = visibleRecords.slice((safePage - 1) * pageSize, safePage * pageSize)
+
+  return (
                     <div
                       key={`${node.widget_key}-${idx}`}
                       style={{
@@ -489,11 +513,21 @@ export function RunDetailPage() {
             )
           }
 
-          return (
+          const pageSize = 25
+  const totalPages = Math.max(1, Math.ceil(visibleRecords.length / pageSize))
+  const safePage = Math.min(recordPage, totalPages)
+  const pagedRecords = visibleRecords.slice((safePage - 1) * pageSize, safePage * pageSize)
+
+  return (
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 12 }}>
               {run.step_metrics.map((m) => {
                 const reasons = Object.entries(m.reason_counts || {})
-                return (
+                const pageSize = 25
+  const totalPages = Math.max(1, Math.ceil(visibleRecords.length / pageSize))
+  const safePage = Math.min(recordPage, totalPages)
+  const pagedRecords = visibleRecords.slice((safePage - 1) * pageSize, safePage * pageSize)
+
+  return (
                   <div
                     key={m.step_order}
                     style={{
@@ -628,7 +662,7 @@ export function RunDetailPage() {
                 </tr>
               </thead>
               <tbody>
-                {visibleRecords.map((rec) => {
+                {pagedRecords.map((rec) => {
                   const ai = aiMap[rec.source_row_id]
                   const intakeStep = (rec.step_trail || []).find((s) => s.step === 'intake')
                   const cassStep = (rec.step_trail || []).find((s) => s.step === 'postal_cass')
@@ -642,7 +676,12 @@ export function RunDetailPage() {
                     (Boolean(rawAddr) &&
                       Boolean(rec.address_line_1) &&
                       rawAddr.trim().toUpperCase() !== (rec.address_line_1 || '').trim().toUpperCase())
-                  return (
+                  const pageSize = 25
+  const totalPages = Math.max(1, Math.ceil(visibleRecords.length / pageSize))
+  const safePage = Math.min(recordPage, totalPages)
+  const pagedRecords = visibleRecords.slice((safePage - 1) * pageSize, safePage * pageSize)
+
+  return (
                     <tr key={rec.id}>
                       <td>
                         <div style={{ fontWeight: 700 }}>Row #{rec.source_row_id}</div>
@@ -755,6 +794,19 @@ export function RunDetailPage() {
                 })}
               </tbody>
             </table>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--color-border)', fontSize: 13 }}>
+              <span style={{ color: 'var(--color-text-secondary)' }}>
+                Showing {visibleRecords.length === 0 ? 0 : (safePage - 1) * pageSize + 1}–{Math.min(safePage * pageSize, visibleRecords.length)} of {visibleRecords.length} records (Page {safePage} of {totalPages})
+              </span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                <Button size="sm" variant="secondary" disabled={safePage <= 1} onClick={() => setRecordPage((p) => Math.max(1, p - 1))}>
+                  Prev
+                </Button>
+                <Button size="sm" variant="secondary" disabled={safePage >= totalPages} onClick={() => setRecordPage((p) => Math.min(totalPages, p + 1))}>
+                  Next
+                </Button>
+              </div>
+            </div>
           </div>
         )}
       </Card>

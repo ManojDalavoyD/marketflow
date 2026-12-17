@@ -82,6 +82,11 @@ def create_campaign(
     current_user: User = Depends(require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS)),
 ) -> CampaignResponse:
     """Create a managed direct-mail campaign with volume cap, budget, and optional state allow-list."""
+    if payload.start_date and payload.end_date and payload.end_date < payload.start_date:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="End date cannot be earlier than start date",
+        )
     code = payload.campaign_code.upper().strip()
     if db.query(Campaign).filter(Campaign.campaign_code == code).first():
         raise HTTPException(

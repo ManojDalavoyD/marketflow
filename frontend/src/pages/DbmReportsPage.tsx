@@ -110,6 +110,9 @@ export function DbmReportsPage() {
   const [selected, setSelected] = useState<DbmReportDetail | null>(null)
   const [exclusions, setExclusions] = useState<StateExclusionItem[]>([])
   const [aiFilter, setAiFilter] = useState<'ALL' | 'LIKELY' | 'UNLIKELY' | 'EXCLUDED'>('ALL')
+  const [reportsPage, setReportsPage] = useState(1)
+  const [aiPage, setAiPage] = useState(1)
+  const [mlPage, setMlPage] = useState(1)
   const [notes, setNotes] = useState('')
   const [loading, setLoading] = useState(true)
   const detailRef = useRef<HTMLDivElement | null>(null)
@@ -133,6 +136,8 @@ export function DbmReportsPage() {
     apiRequest<DbmReportDetail>(`/api/v1/dbm/reports/${runId}`)
       .then((d) => {
         setSelected(d)
+        setAiPage(1)
+        setMlPage(1)
         setNotes(d.verification_notes || '')
         if (scroll) {
           setTimeout(() => detailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50)
@@ -208,7 +213,7 @@ export function DbmReportsPage() {
                 </tr>
               </thead>
               <tbody>
-                {reports.map((r) => (
+                {reports.slice((reportsPage - 1) * 10, reportsPage * 10).map((r) => (
                   <tr key={r.id}>
                     <td style={{ fontWeight: 600 }}>#{r.run_id}</td>
                     <td>
@@ -246,6 +251,21 @@ export function DbmReportsPage() {
                 ))}
               </tbody>
             </table>
+            {reports.length > 10 && (
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--color-border)', fontSize: 13 }}>
+                <span style={{ color: 'var(--color-text-secondary)' }}>
+                  Showing {(reportsPage - 1) * 10 + 1}–{Math.min(reportsPage * 10, reports.length)} of {reports.length} reports (Page {reportsPage} of {Math.ceil(reports.length / 10)})
+                </span>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <Button size="sm" variant="secondary" disabled={reportsPage <= 1} onClick={() => setReportsPage((p) => Math.max(1, p - 1))}>
+                    Prev
+                  </Button>
+                  <Button size="sm" variant="secondary" disabled={reportsPage >= Math.ceil(reports.length / 10)} onClick={() => setReportsPage((p) => p + 1)}>
+                    Next
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </Card>
@@ -324,7 +344,7 @@ export function DbmReportsPage() {
                     key={tab}
                     size="sm"
                     variant={aiFilter === tab ? 'primary' : 'secondary'}
-                    onClick={() => setAiFilter(tab)}
+                    onClick={() => { setAiFilter(tab); setAiPage(1) }}
                   >
                     {tab === 'ALL' && `All (${selected.record_predictions.length})`}
                     {tab === 'LIKELY' &&
@@ -388,14 +408,15 @@ export function DbmReportsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {selected.record_predictions
-                    .filter((rec) => {
+                  {(() => {
+                    const filteredAi = selected.record_predictions.filter((rec) => {
                       if (aiFilter === 'LIKELY') return rec.likely_to_convert
                       if (aiFilter === 'UNLIKELY') return !rec.likely_to_convert && rec.conversion_tier !== 'EXCLUDED'
                       if (aiFilter === 'EXCLUDED') return rec.conversion_tier === 'EXCLUDED'
                       return true
                     })
-                    .map((rec) => (
+                    return filteredAi.slice((aiPage - 1) * 25, aiPage * 25)
+                  })().map((rec) => (
                     <tr key={rec.source_row_id}>
                       <td>#{rec.source_row_id}</td>
                       <td>{`${rec.first_name || ''} ${rec.last_name || ''}`.trim() || rec.external_customer_id || '—'}</td>
@@ -430,6 +451,30 @@ export function DbmReportsPage() {
                   ))}
                 </tbody>
               </table>
+              {(() => {
+                const filteredAiCount = selected.record_predictions.filter((rec) => {
+                  if (aiFilter === 'LIKELY') return rec.likely_to_convert
+                  if (aiFilter === 'UNLIKELY') return !rec.likely_to_convert && rec.conversion_tier !== 'EXCLUDED'
+                  if (aiFilter === 'EXCLUDED') return rec.conversion_tier === 'EXCLUDED'
+                  return true
+                }).length
+                const aiTotalPages = Math.max(1, Math.ceil(filteredAiCount / 25))
+                return (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--color-border)', fontSize: 13 }}>
+                    <span style={{ color: 'var(--color-text-secondary)' }}>
+                      Showing {filteredAiCount === 0 ? 0 : (aiPage - 1) * 25 + 1}–{Math.min(aiPage * 25, filteredAiCount)} of {filteredAiCount} predictions (Page {aiPage} of {aiTotalPages})
+                    </span>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <Button size="sm" variant="secondary" disabled={aiPage <= 1} onClick={() => setAiPage((p) => Math.max(1, p - 1))}>
+                        Prev
+                      </Button>
+                      <Button size="sm" variant="secondary" disabled={aiPage >= aiTotalPages} onClick={() => setAiPage((p) => Math.min(aiTotalPages, p + 1))}>
+                        Next
+                      </Button>
+                    </div>
+                  </div>
+                )
+              })()}
             </div>
           </Card>
 
@@ -558,7 +603,7 @@ export function DbmReportsPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {selected.record_predictions.map((rec) => (
+                  {selected.record_predictions.slice((mlPage - 1) * 25, mlPage * 25).map((rec) => (
                     <tr key={`ml-${rec.source_row_id}`}>
                       <td>#{rec.source_row_id}</td>
                       <td>{`${rec.first_name || ''} ${rec.last_name || ''}`.trim() || rec.external_customer_id || '—'}</td>
@@ -579,6 +624,25 @@ export function DbmReportsPage() {
                   ))}
                 </tbody>
               </table>
+              {(() => {
+                const mlCount = selected.record_predictions.length
+                const mlTotalPages = Math.max(1, Math.ceil(mlCount / 25))
+                return (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--color-border)', fontSize: 13 }}>
+                    <span style={{ color: 'var(--color-text-secondary)' }}>
+                      Showing {mlCount === 0 ? 0 : (mlPage - 1) * 25 + 1}–{Math.min(mlPage * 25, mlCount)} of {mlCount} predictions (Page {mlPage} of {mlTotalPages})
+                    </span>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <Button size="sm" variant="secondary" disabled={mlPage <= 1} onClick={() => setMlPage((p) => Math.max(1, p - 1))}>
+                        Prev
+                      </Button>
+                      <Button size="sm" variant="secondary" disabled={mlPage >= mlTotalPages} onClick={() => setMlPage((p) => Math.min(mlTotalPages, p + 1))}>
+                        Next
+                      </Button>
+                    </div>
+                  </div>
+                )
+              })()}
             </div>
           </Card>
         </div>
