@@ -211,8 +211,8 @@ export function IntakePage() {
       }
     })
     loadHistory()
-    apiRequest<CampaignOption[]>('/api/v1/campaigns')
-      .then(setCampaigns)
+    apiRequest<Array<CampaignOption & { status?: string }>>('/api/v1/campaigns?active_only=true')
+      .then((cs) => setCampaigns(cs.filter((c) => !c.status || c.status === 'ACTIVE')))
       .catch(() => setCampaigns([]))
   }, [])
 

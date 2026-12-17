@@ -523,7 +523,7 @@ export function UploadPage() {
                   ))}
                 </Select>
               </div>
-              <Button type="button" size="sm" variant="secondary" onClick={() => navigate('/pipeline-designer')}>
+              <Button type="button" size="sm" variant="secondary" onClick={() => navigate(partnerId ? `/pipeline-designer?partner_id=${partnerId}` : '/pipeline-designer')}>
                 Customize Flowchart
               </Button>
             </div>

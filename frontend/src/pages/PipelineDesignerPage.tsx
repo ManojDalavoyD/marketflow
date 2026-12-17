@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   ArrowDown,
   ArrowRight,
@@ -123,8 +123,9 @@ export function PipelineDesignerPage() {
   const canPublish = isWriteRole(user?.role)
   const canEditDraft = user?.role === 'Admin' || user?.role === 'Data Operations' || user?.role === 'Analyst'
 
+  const [searchParams] = useSearchParams()
   const [partners, setPartners] = useState<PartnerOption[]>([])
-  const [partnerId, setPartnerId] = useState('')
+  const [partnerId, setPartnerId] = useState(() => searchParams.get('partner_id') || '')
   const [widgets, setWidgets] = useState<WidgetDef[]>([])
   const [paletteSearch, setPaletteSearch] = useState('')
   const [openStages, setOpenStages] = useState<Record<number, boolean>>({ 1: true, 2: true, 3: true, 4: true, 5: true, 6: true, 7: true })
@@ -153,11 +154,32 @@ export function PipelineDesignerPage() {
     apiRequest<WidgetDef[]>('/api/v1/widgets').then((wList) => {
       const byKey = new Map<string, WidgetDef>()
       for (const w of wList) byKey.set(w.key, w)
-      setWidgets(Array.from(byKey.values()))
+      const deduped = Array.from(byKey.values())
+      setWidgets(deduped)
+      if (!searchParams.get('partner_id')) {
+        const coreDefaults = deduped
+          .filter((w) => w.execution_mode === 'BUILTIN')
+          .sort((a, b) => a.stage_number - b.stage_number || a.id - b.id)
+          .slice(0, 18)
+          .map((w, idx) => ({
+            node_id: `preview_${w.key}`,
+            widget_key: w.key,
+            enabled: true,
+            order: idx + 1,
+            settings_override: {},
+          }))
+        if (coreDefaults.length > 0) {
+          setNodes(coreDefaults)
+          setSelectedNodeId(coreDefaults[0].node_id)
+        }
+      }
     })
     apiRequest<PartnerOption[]>('/api/v1/partners').then((pList) => {
       setPartners(pList)
-      if (pList.length > 0) setPartnerId(String(pList[0].id))
+      const urlPid = searchParams.get('partner_id')
+      if (urlPid && pList.some((p) => String(p.id) === urlPid)) {
+        setPartnerId(urlPid)
+      }
     })
   }, [])
 
@@ -182,7 +204,9 @@ export function PipelineDesignerPage() {
     Promise.all([
       apiRequest<Array<{ id: number; name: string; version: number; is_active: boolean }>>(`/api/v1/partners/${pid}/layouts`).catch(() => []),
       apiRequest<Array<{ id: number; name: string; version: number; status: string }>>('/api/v1/rules/rule-sets').catch(() => []),
-      apiRequest<Array<{ id: number; campaign_code: string; product_code: string; target_mail_volume: number | null }>>(`/api/v1/campaigns?partner_id=${pid}`).catch(() => []),
+      apiRequest<Array<{ id: number; campaign_code: string; product_code: string; target_mail_volume: number | null; status?: string }>>(`/api/v1/campaigns?partner_id=${pid}&active_only=true`)
+        .then((cs) => cs.filter((c) => !c.status || c.status === 'ACTIVE'))
+        .catch(() => []),
       apiRequest<Array<{ id: number; name: string; list_type: string; record_count: number }>>('/api/v1/suppression/lists').catch(() => []),
     ]).then(([layouts, ruleSets, campaigns, suppressions]) => {
       setSources({ layouts, ruleSets, campaigns, suppressions })
@@ -380,6 +404,7 @@ export function PipelineDesignerPage() {
 
         <div style={{ display: 'flex', gap: 8, alignItems: 'end', flexWrap: 'wrap' }}>
           <Select label="Partner" value={partnerId} onChange={(e) => setPartnerId(e.target.value)}>
+            <option value="">-- Select Partner Bank --</option>
             {partners.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name} ({p.code})

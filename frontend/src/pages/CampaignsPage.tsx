@@ -43,11 +43,18 @@ export function CampaignsPage() {
   const [name, setName] = useState('Spring Term Life Pool')
   const [partnerId, setPartnerId] = useState('')
   const [productCode, setProductCode] = useState('TERM_LIFE')
+  const [startDate, setStartDate] = useState(() => new Date().toLocaleDateString('en-CA'))
+  const [endDate, setEndDate] = useState(() => {
+    const d = new Date()
+    d.setDate(d.getDate() + 180)
+    return d.toLocaleDateString('en-CA')
+  })
   const [targetVolume, setTargetVolume] = useState('25000')
   const [budgetUsd, setBudgetUsd] = useState('16250')
   const [holdoutPct, setHoldoutPct] = useState('5')
   const [allowedStates, setAllowedStates] = useState<string[]>([])
   const [statesOpen, setStatesOpen] = useState(false)
+  const [showAllStatuses, setShowAllStatuses] = useState(false)
   const [hoveredPopup, setHoveredPopup] = useState<{ campaign: CampaignItem; top: number; left: number } | null>(null)
 
   const partnerMap = Object.fromEntries(partners.map((p) => [p.id, `${p.name} (${p.code})`]))
@@ -71,6 +78,8 @@ export function CampaignsPage() {
           name,
           partner_id: partnerId ? Number(partnerId) : null,
           product_code: productCode,
+          start_date: startDate || null,
+          end_date: endDate || null,
           target_mail_volume: targetVolume ? Number(targetVolume) : null,
           budget_usd: budgetUsd ? Number(budgetUsd) : null,
           control_holdout_pct: Number(holdoutPct) || 0,
@@ -98,6 +107,17 @@ export function CampaignsPage() {
     }
   }
 
+  async function deleteCampaign(c: CampaignItem) {
+    if (!window.confirm(`Delete campaign "${c.campaign_code}" (${c.name})?`)) return
+    try {
+      await apiRequest(`/api/v1/campaigns/${c.id}`, { method: 'DELETE' })
+      notify('success', `Campaign ${c.campaign_code} deleted`)
+      load()
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Failed to delete campaign')
+    }
+  }
+
   async function downloadPool(c: CampaignItem) {
     const token = getStoredToken()
     const res = await fetch(`/api/v1/campaigns/${c.id}/export`, {
@@ -119,6 +139,7 @@ export function CampaignsPage() {
   const totalPooled = campaigns.reduce((s, c) => s + c.mailed_count, 0)
   const totalSpend = campaigns.reduce((s, c) => s + c.estimated_spend_usd, 0)
   const activeCount = campaigns.filter((c) => c.status === 'ACTIVE').length
+  const visibleCampaigns = showAllStatuses ? campaigns : campaigns.filter((c) => c.status === 'ACTIVE')
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
@@ -149,6 +170,8 @@ export function CampaignsPage() {
                 </option>
               ))}
             </Select>
+            <Input label="Start Date" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
+            <Input label="End Date" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
             <Input label="Target Mail Volume Cap" type="number" value={targetVolume} onChange={(e) => setTargetVolume(e.target.value)} />
             <Input label="Budget (USD)" type="number" value={budgetUsd} onChange={(e) => setBudgetUsd(e.target.value)} />
             <Input label="Control Holdout %" type="number" value={holdoutPct} onChange={(e) => setHoldoutPct(e.target.value)} />
@@ -198,9 +221,16 @@ export function CampaignsPage() {
         </Card>
       )}
 
-      <Card title="Campaign Mail Pools">
-        {campaigns.length === 0 ? (
-          <EmptyState title="No campaigns yet" description="Create a managed campaign above to pool waves and enforce caps." />
+      <Card
+        title={showAllStatuses ? 'Campaign Mail Pools (All Statuses)' : 'Active Campaign Mail Pools'}
+        action={
+          <Button variant="secondary" onClick={() => setShowAllStatuses((v) => !v)}>
+            {showAllStatuses ? 'Show Active Only' : `Show All (${campaigns.length})`}
+          </Button>
+        }
+      >
+        {visibleCampaigns.length === 0 ? (
+          <EmptyState title="No active campaigns" description="Create an active campaign above or toggle Show All to view paused campaigns." />
         ) : (
           <div className="mf-table-wrap">
             <table className="mf-table">
@@ -217,7 +247,7 @@ export function CampaignsPage() {
                 </tr>
               </thead>
               <tbody>
-                {campaigns.map((c) => (
+                {visibleCampaigns.map((c) => (
                   <tr key={c.id}>
                     <td>
                       <div
@@ -256,9 +286,14 @@ export function CampaignsPage() {
                           Export Pool CSV
                         </Button>
                         {isWriteRole(user?.role) && (
-                          <Button variant="secondary" onClick={() => toggleStatus(c)}>
-                            {c.status === 'ACTIVE' ? 'Pause' : 'Activate'}
-                          </Button>
+                          <>
+                            <Button variant="secondary" onClick={() => toggleStatus(c)}>
+                              {c.status === 'ACTIVE' ? 'Pause' : 'Activate'}
+                            </Button>
+                            <Button variant="danger" onClick={() => deleteCampaign(c)}>
+                              Delete
+                            </Button>
+                          </>
                         )}
                       </div>
                     </td>
