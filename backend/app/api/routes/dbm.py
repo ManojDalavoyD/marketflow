@@ -79,6 +79,9 @@ class DbmVerifyRequest(BaseModel):
 
 @router.get("/reports", response_model=list[DbmReportSummaryResponse])
 def list_dbm_reports(
+    partner_code: str | None = None,
+    verification_status: str | None = None,
+    search: str | None = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> list[DbmJobReport]:
@@ -87,6 +90,16 @@ def list_dbm_reports(
     allowed = get_accessible_partner_ids(current_user)
     if allowed is not None:
         query = query.filter(DbmJobReport.partner_id.in_(allowed))
+    if partner_code and partner_code.strip():
+        query = query.filter(DbmJobReport.partner_code == partner_code.strip().upper())
+    if verification_status and verification_status.strip() and verification_status.upper() != "ALL":
+        query = query.filter(DbmJobReport.verification_status == verification_status.strip().upper())
+    if search and search.strip():
+        term = f"%{search.strip()}%"
+        query = query.filter(
+            (DbmJobReport.partner_code.ilike(term))
+            | (DbmJobReport.campaign_code.ilike(term))
+        )
     return query.order_by(DbmJobReport.id.desc()).all()
 
 

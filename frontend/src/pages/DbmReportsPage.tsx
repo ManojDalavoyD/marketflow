@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { apiRequest } from '../api/client'
-import { Button, Card, EmptyState, StatCard, StatusBadge, useToast } from '../components/ui'
+import { useNavigate } from 'react-router-dom'
+import { apiRequest, downloadFile } from '../api/client'
+import { Button, Card, EmptyState, Input, Select, StatCard, StatusBadge, useToast } from '../components/ui'
 import { canVerifyDbmReport } from '../config/rbac'
 import { explainReasonCode } from '../config/reasonCodes'
 import { useAuth } from '../context/AuthContext'
@@ -104,12 +105,15 @@ const US_STATE_CODES = [
 ]
 
 export function DbmReportsPage() {
+  const navigate = useNavigate()
   const { user } = useAuth()
   const { notify } = useToast()
   const [reports, setReports] = useState<DbmReportSummary[]>([])
   const [selected, setSelected] = useState<DbmReportDetail | null>(null)
   const [exclusions, setExclusions] = useState<StateExclusionItem[]>([])
   const [aiFilter, setAiFilter] = useState<'ALL' | 'LIKELY' | 'UNLIKELY' | 'EXCLUDED'>('ALL')
+  const [reportSearch, setReportSearch] = useState('')
+  const [verificationFilter, setVerificationFilter] = useState('ALL')
   const [reportsPage, setReportsPage] = useState(1)
   const [aiPage, setAiPage] = useState(1)
   const [mlPage, setMlPage] = useState(1)
@@ -165,6 +169,15 @@ export function DbmReportsPage() {
 
   const pendingCount = reports.filter((r) => r.verification_status === 'PENDING_VERIFICATION').length
   const verifiedCount = reports.filter((r) => r.verification_status === 'VERIFIED').length
+  const filteredReports = reports.filter((r) => {
+    if (verificationFilter !== 'ALL' && r.verification_status !== verificationFilter) return false
+    if (reportSearch.trim()) {
+      const q = reportSearch.trim().toLowerCase()
+      const hay = `${r.run_id} ${r.partner_code} ${r.campaign_code} ${r.job_status}`.toLowerCase()
+      if (!hay.includes(q)) return false
+    }
+    return true
+  })
   const avgConv =
     reports.length > 0
       ? (
@@ -189,13 +202,36 @@ export function DbmReportsPage() {
         <StatCard label="Avg AI Conversion Rate" value={`${avgConv}%`} accent="primary" />
       </div>
 
-      <Card title="Job Reports Sent to DBM Team">
+      <Card
+        title="Job Reports Sent to DBM Team"
+        action={
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+            <Input
+              label=""
+              placeholder="Search run #, partner, campaign..."
+              value={reportSearch}
+              onChange={(e) => { setReportSearch(e.target.value); setReportsPage(1) }}
+              style={{ minWidth: 220 }}
+            />
+            <Select
+              label=""
+              value={verificationFilter}
+              onChange={(e) => { setVerificationFilter(e.target.value); setReportsPage(1) }}
+            >
+              <option value="ALL">All Verification</option>
+              <option value="PENDING_VERIFICATION">PENDING_VERIFICATION</option>
+              <option value="VERIFIED">VERIFIED</option>
+              <option value="FLAGGED">FLAGGED</option>
+            </Select>
+          </div>
+        }
+      >
         {loading ? (
           <div>Loading DBM reports...</div>
-        ) : reports.length === 0 ? (
+        ) : filteredReports.length === 0 ? (
           <EmptyState
-            title="No DBM reports yet"
-            description="Completed or threshold-paused runs automatically generate a DBM team report here."
+            title="No matching DBM reports"
+            description="Adjust your search/verification filter or run a campaign job to generate a report."
           />
         ) : (
           <div className="mf-table-wrap">
@@ -213,7 +249,7 @@ export function DbmReportsPage() {
                 </tr>
               </thead>
               <tbody>
-                {reports.slice((reportsPage - 1) * 10, reportsPage * 10).map((r) => (
+                {filteredReports.slice((reportsPage - 1) * 10, reportsPage * 10).map((r) => (
                   <tr key={r.id}>
                     <td style={{ fontWeight: 600 }}>#{r.run_id}</td>
                     <td>
@@ -251,16 +287,16 @@ export function DbmReportsPage() {
                 ))}
               </tbody>
             </table>
-            {reports.length > 10 && (
+            {filteredReports.length > 10 && (
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--color-border)', fontSize: 13 }}>
                 <span style={{ color: 'var(--color-text-secondary)' }}>
-                  Showing {(reportsPage - 1) * 10 + 1}–{Math.min(reportsPage * 10, reports.length)} of {reports.length} reports (Page {reportsPage} of {Math.ceil(reports.length / 10)})
+                  Showing {(reportsPage - 1) * 10 + 1}–{Math.min(reportsPage * 10, filteredReports.length)} of {filteredReports.length} reports (Page {reportsPage} of {Math.ceil(filteredReports.length / 10)})
                 </span>
                 <div style={{ display: 'flex', gap: 8 }}>
                   <Button size="sm" variant="secondary" disabled={reportsPage <= 1} onClick={() => setReportsPage((p) => Math.max(1, p - 1))}>
                     Prev
                   </Button>
-                  <Button size="sm" variant="secondary" disabled={reportsPage >= Math.ceil(reports.length / 10)} onClick={() => setReportsPage((p) => p + 1)}>
+                  <Button size="sm" variant="secondary" disabled={reportsPage >= Math.ceil(filteredReports.length / 10)} onClick={() => setReportsPage((p) => p + 1)}>
                     Next
                   </Button>
                 </div>
@@ -274,8 +310,43 @@ export function DbmReportsPage() {
         <div ref={detailRef} style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
           <Card
             title={`Run #${selected.run_id} — Stage-by-Stage Filtering & Rejection Reasons`}
-            action={<StatusBadge status={selected.verification_status} />}
+            action={
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <Button size="sm" variant="secondary" onClick={() => navigate(`/runs/${selected.run_id}`)}>
+                  Open Job Run
+                </Button>
+                {selected.job_status === 'COMPLETED' && (
+                  <Button size="sm" variant="secondary" onClick={() => downloadFile(`/api/v1/runs/${selected.run_id}/download/mail`, `job_${selected.run_id}_accepted.csv`)}>
+                    Accepted CSV
+                  </Button>
+                )}
+                <Button size="sm" variant="secondary" onClick={() => downloadFile(`/api/v1/runs/${selected.run_id}/download/certificate`, `marketflow_certificate_job_${selected.run_id}.pdf`)}>
+                  Compliance PDF
+                </Button>
+                <StatusBadge status={selected.verification_status} />
+              </div>
+            }
           >
+            {(() => {
+              const accPct = selected.total_in > 0 ? ((selected.total_mailable / selected.total_in) * 100).toFixed(1) : '0.0'
+              const rejPct = selected.total_in > 0 ? ((selected.total_rejected / selected.total_in) * 100).toFixed(1) : '0.0'
+              const estCost = (selected.total_mailable * 0.65).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+              const reasonTotals: Record<string, number> = {}
+              for (const st of selected.stage_breakdown) {
+                for (const [k, v] of Object.entries(st.reason_counts || {})) {
+                  reasonTotals[k] = (reasonTotals[k] || 0) + v
+                }
+              }
+              const topReason = Object.entries(reasonTotals).sort((a, b) => b[1] - a[1])[0]
+              return (
+                <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', padding: '10px 14px', marginBottom: 14, borderRadius: 'var(--radius-md)', backgroundColor: 'var(--color-bg)', border: '1px solid var(--color-border)', fontSize: 13 }}>
+                  <span><strong>Acceptance:</strong> <span style={{ color: 'var(--color-success)', fontWeight: 700 }}>{accPct}%</span> ({selected.total_mailable.toLocaleString()} / {selected.total_in.toLocaleString()})</span>
+                  <span><strong>Rejection:</strong> <span style={{ color: 'var(--color-danger)', fontWeight: 700 }}>{rejPct}%</span> ({selected.total_rejected.toLocaleString()})</span>
+                  <span><strong>Est. Mail Spend:</strong> ${estCost}</span>
+                  <span><strong>Top Drop Reason:</strong> {topReason ? `${topReason[0]} (${topReason[1].toLocaleString()})` : 'None'}</span>
+                </div>
+              )
+            })()}
             <div className="mf-table-wrap">
               <table className="mf-table">
                 <thead>
