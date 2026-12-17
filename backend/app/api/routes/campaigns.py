@@ -271,6 +271,7 @@ def delete_campaign(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Partner access denied")
 
     code = camp.campaign_code
+    pid = camp.partner_id
     db.query(Run).filter(Run.campaign_id == camp.id).update({"campaign_id": None})
     db.query(CampaignMailedPool).filter(CampaignMailedPool.campaign_id == camp.id).delete()
     db.delete(camp)
@@ -280,7 +281,8 @@ def delete_campaign(
         action="CAMPAIGN_DELETED",
         entity_type="campaign",
         entity_id=campaign_id,
-        details={"campaign_code": code},
+        partner_id=pid,
+        old_value={"campaign_code": code},
     )
     db.commit()
     return {"deleted": True, "id": campaign_id, "campaign_code": code}
