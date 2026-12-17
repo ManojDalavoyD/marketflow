@@ -56,6 +56,8 @@ def _build_campaign_response(db: Session, camp: Campaign) -> CampaignResponse:
 
 @router.get("", response_model=list[CampaignResponse])
 def list_campaigns(
+    partner_id: int | None = None,
+    active_only: bool = False,
     db: Session = Depends(get_db),
     current_user: User = Depends(
         require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS, RoleEnum.ANALYST, RoleEnum.READ_ONLY)
@@ -66,6 +68,10 @@ def list_campaigns(
     accessible = get_accessible_partner_ids(current_user)
     if accessible is not None:
         q = q.filter((Campaign.partner_id.is_(None)) | (Campaign.partner_id.in_(accessible)))
+    if partner_id is not None:
+        q = q.filter((Campaign.partner_id.is_(None)) | (Campaign.partner_id == partner_id))
+    if active_only:
+        q = q.filter(Campaign.status == "ACTIVE")
     return [_build_campaign_response(db, c) for c in q.all()]
 
 
@@ -248,3 +254,33 @@ def lookup_by_spoken_key(
             for m in matches
         ],
     }
+
+
+@router.delete("/{campaign_id}")
+def delete_campaign(
+    campaign_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(require_roles(RoleEnum.ADMIN, RoleEnum.DATA_OPS)),
+) -> dict[str, object]:
+    """Delete a managed campaign while preserving historical run records."""
+    camp = db.query(Campaign).filter(Campaign.id == campaign_id).first()
+    if camp is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Campaign not found")
+    accessible = get_accessible_partner_ids(current_user)
+    if accessible is not None and camp.partner_id is not None and camp.partner_id not in accessible:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Partner access denied")
+
+    code = camp.campaign_code
+    db.query(Run).filter(Run.campaign_id == camp.id).update({"campaign_id": None})
+    db.query(CampaignMailedPool).filter(CampaignMailedPool.campaign_id == camp.id).delete()
+    db.delete(camp)
+    log_audit_event(
+        db,
+        actor=current_user,
+        action="CAMPAIGN_DELETED",
+        entity_type="campaign",
+        entity_id=campaign_id,
+        details={"campaign_code": code},
+    )
+    db.commit()
+    return {"deleted": True, "id": campaign_id, "campaign_code": code}
