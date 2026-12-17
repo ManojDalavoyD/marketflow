@@ -70,6 +70,10 @@ export function CampaignsPage() {
 
   async function handleCreate(e: FormEvent) {
     e.preventDefault()
+    if (startDate && endDate && endDate < startDate) {
+      notify('error', 'End Date cannot be earlier than Start Date')
+      return
+    }
     try {
       await apiRequest('/api/v1/campaigns', {
         method: 'POST',
@@ -170,8 +174,25 @@ export function CampaignsPage() {
                 </option>
               ))}
             </Select>
-            <Input label="Start Date" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} />
-            <Input label="End Date" type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} />
+            <Input
+              label="Start Date"
+              type="date"
+              value={startDate}
+              onChange={(e) => {
+                const nextStart = e.target.value
+                setStartDate(nextStart)
+                if (nextStart && endDate && endDate < nextStart) {
+                  setEndDate(nextStart)
+                }
+              }}
+            />
+            <Input
+              label="End Date"
+              type="date"
+              min={startDate || undefined}
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+            />
             <Input label="Target Mail Volume Cap" type="number" value={targetVolume} onChange={(e) => setTargetVolume(e.target.value)} />
             <Input label="Budget (USD)" type="number" value={budgetUsd} onChange={(e) => setBudgetUsd(e.target.value)} />
             <Input label="Control Holdout %" type="number" value={holdoutPct} onChange={(e) => setHoldoutPct(e.target.value)} />
