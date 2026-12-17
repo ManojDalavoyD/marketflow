@@ -510,6 +510,7 @@ def run_parallel_batch_from_intake(
 @router.get("", response_model=list[RunResponse])
 def list_runs(
     partner_id: int | None = None,
+    status_filter: str | None = Query(default=None, alias="status"),
     limit: int = Query(default=50, ge=1, le=200),
     db: Session = Depends(get_db),
     current_user: User = Depends(
@@ -525,6 +526,12 @@ def list_runs(
         query = query.filter(Run.partner_id.in_(allowed))
     if partner_id is not None:
         query = query.filter(Run.partner_id == partner_id)
+    if status_filter and status_filter.upper() != "ALL":
+        sf = status_filter.upper()
+        if sf == "ACTIVE_QUEUE":
+            query = query.filter(Run.status.in_(["QUEUED", "RUNNING"]))
+        else:
+            query = query.filter(Run.status == sf)
     runs = query.order_by(Run.id.desc()).limit(limit).all()
     pipe_ids = {r.pipeline_id for r in runs if r.pipeline_id is not None}
     pipe_names: dict[int, str] = {}

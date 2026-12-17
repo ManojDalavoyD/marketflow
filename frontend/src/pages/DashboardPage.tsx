@@ -74,7 +74,11 @@ export function DashboardPage() {
   const activeCampaigns = new Set(runs.map((r) => r.campaign_code)).size
 
   const filteredRuns = runs.filter((r) => {
-    if (statusFilter !== 'ALL' && r.status !== statusFilter) return false
+    if (statusFilter === 'ACTIVE_QUEUE') {
+      if (r.status !== 'QUEUED' && r.status !== 'RUNNING') return false
+    } else if (statusFilter !== 'ALL' && r.status !== statusFilter) {
+      return false
+    }
     if (dateFrom && r.received_date < dateFrom) return false
     if (dateTo && r.received_date > dateTo) return false
     if (searchQuery.trim()) {
@@ -237,6 +241,9 @@ export function DashboardPage() {
                 }}
               >
                 <option value="ALL">All Statuses</option>
+                <option value="ACTIVE_QUEUE">QUEUED &amp; RUNNING</option>
+                <option value="QUEUED">QUEUED</option>
+                <option value="RUNNING">RUNNING</option>
                 <option value="COMPLETED">COMPLETED</option>
                 <option value="NEEDS_REVIEW">NEEDS_REVIEW</option>
                 <option value="FAILED">FAILED</option>
