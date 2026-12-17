@@ -170,9 +170,14 @@ export function RunDetailPage() {
   function loadRun() {
     if (!id) return
     apiRequest<RunDetail>(`/api/v1/runs/${id}`).then(setRun)
-    apiRequest<JobRecord[]>(`/api/v1/lineage?run_id=${id}&limit=200`)
-      .then(setRecords)
-      .catch(() => setRecords([]))
+    Promise.all([
+      apiRequest<JobRecord[]>(`/api/v1/lineage?run_id=${id}&final_status=MAILABLE&limit=200`).catch(() => []),
+      apiRequest<JobRecord[]>(`/api/v1/lineage?run_id=${id}&final_status=REJECTED&limit=200`).catch(() => []),
+    ]).then(([mailableRows, rejectedRows]) => {
+      const merged = new Map<number, JobRecord>()
+      for (const r of [...mailableRows, ...rejectedRows]) merged.set(r.id, r)
+      setRecords(Array.from(merged.values()).sort((a, b) => a.source_row_id - b.source_row_id))
+    })
     apiRequest<{ record_predictions: AiPrediction[] }>(`/api/v1/dbm/reports/${id}?limit=200`)
       .then((rep) => {
         const m: Record<number, AiPrediction> = {}
@@ -184,7 +189,7 @@ export function RunDetailPage() {
 
   useEffect(loadRun, [id])
 
-  const isRunning = run?.status === 'PENDING' || run?.status === 'RUNNING'
+  const isRunning = run?.status === 'QUEUED' || run?.status === 'PENDING' || run?.status === 'RUNNING'
   useEffect(() => {
     if (!isRunning) return
     const timer = window.setInterval(loadRun, 2000)

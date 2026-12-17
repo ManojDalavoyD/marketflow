@@ -2160,6 +2160,22 @@ def export_run_csv_for_user(
             detail=f"No {file_type} output available for run {run.id}",
         )
     raw_csv = store.get_bytes(settings.s3_bucket_outputs, key)
+    sep = ","
+    if file_type == "mail":
+        pipe = _resolve_run_pipeline(db, run)
+        if pipe and pipe.nodes_json:
+            out_node = next((n for n in pipe.nodes_json if n.get("widget_key") == "letter_shop_output" and n.get("enabled", True)), None)
+            if out_node and str((out_node.get("settings_override") or {}).get("output_format", "")).upper() == "PIPE_DELIMITED":
+                sep = "|"
+
+    from app.core.pii import can_view_unmasked_pii
+
+    if can_view_unmasked_pii(user.role):
+        if sep == ",":
+            return raw_csv
+        df_unmasked = pl.read_csv(io.BytesIO(raw_csv), infer_schema_length=0)
+        return df_unmasked.write_csv(separator=sep).encode("utf-8")
+
     df = pl.read_csv(io.BytesIO(raw_csv), infer_schema_length=0)
     masked_rows = []
     for row in df.iter_rows(named=True):
@@ -2182,14 +2198,7 @@ def export_run_csv_for_user(
 
     if not masked_rows:
         return raw_csv
-    sep = ","
-    if file_type == "mail":
-        pipe = _resolve_run_pipeline(db, run)
-        if pipe and pipe.nodes_json:
-            out_node = next((n for n in pipe.nodes_json if n.get("widget_key") == "letter_shop_output" and n.get("enabled", True)), None)
-            if out_node and str((out_node.get("settings_override") or {}).get("output_format", "")).upper() == "PIPE_DELIMITED":
-                sep = "|"
-    return pl.DataFrame(masked_rows).write_csv(separator=sep).encode("utf-8")
+    return pl.DataFrame(masked_rows, infer_schema_length=None, strict=False).write_csv(separator=sep).encode("utf-8")
 
 
 def retry_failed_run(
