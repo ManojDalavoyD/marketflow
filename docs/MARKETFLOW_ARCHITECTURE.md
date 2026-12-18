@@ -23,6 +23,7 @@
     padding: 0;
     font-size: 19pt;
   }
+  .hero-banner code { background: rgba(255,255,255,0.18); color: #ffffff; padding: 1px 5px; border-radius: 4px; }
   .hero-meta {
     font-size: 8.8pt;
     color: #dbeafe;
@@ -128,7 +129,7 @@
 </style>
 
 <div class="hero-banner">
-  <h1>MarketFlow â€” High-Level Architecture &amp; Design (HLD)</h1>
+  <h1>MarketFlow &mdash; Complete System &amp; Cloud Architecture</h1>
   <div class="hero-meta">
     <strong>System:</strong> LBG Direct Mail Operations, Hygiene &amp; AI Governance &nbsp;|&nbsp;
     <strong>Cloud:</strong> AWS <code>ap-southeast-2</code> (Terraform IaC) &nbsp;|&nbsp;
@@ -193,7 +194,7 @@ flowchart LR
 |---|---|---|
 | **Edge & Ingress** | `marketflow-dev-alb` (Public Subnets) | Layer-7 HTTP routing (`/api/*` vs `/*`), `/health` checks, single public entry point |
 | **Private Compute** | 4 ECS Fargate Services (`awsvpc`) | Serverless containers with zero host patching and zero public IPs |
-| **Async Broker** | ElastiCache Redis + Celery Beat + SQS | Offloads heavy 50kâ€“1M row jobs (`USE_CELERY_DISPATCH=true`), avoiding ALB `504` timeouts |
+| **Async Broker** | ElastiCache Redis + Celery Beat + SQS | Offloads heavy 50k&ndash;1M row jobs (`USE_CELERY_DISPATCH=true`), avoiding ALB `504` timeouts |
 | **Data & Reference** | Dual RDS (`marketflow-dev-pg` + `leadflow-db`) + 5 S3 | Clean separation of Company CRM state vs Acxiom postal/compliance data |
 
 </div>
@@ -253,8 +254,8 @@ flowchart LR
 | **`marketflow-dev-api`** | `1024 CPU / 2048 MB` | Validates HTTP requests, stages raw CSV to S3, creates `QUEUED` run, returns `201` immediately |
 | **`marketflow-dev-worker`** | `1024 CPU / 4096 MB` (`12 GB` for 1M) | Pulls 1 task per free `ForkPoolWorker`; Polars parallelizes rows across CPU threads |
 | **`marketflow-dev-beat`** | `256 CPU / 512 MB` | Polls SQS `s3-intake-events` every `60s` and dispatches auto-intake jobs |
-| **UI Staged Intake** | `/intake` â†’ `/upload` | Runs 6 pre-check gates (SHA-256, UTF-8, size, layout mapping) before launching job |
-| **S3 Auto-Intake** | `partners/{code}/inbox/` | Zero-touch partner file ingestion triggered by S3 ObjectCreated â†’ SQS â†’ Beat |
+| **UI Staged Intake** | `/intake` &rarr; `/upload` | Runs 6 pre-check gates (SHA-256, UTF-8, size, layout mapping) before launching job |
+| **S3 Auto-Intake** | `partners/{code}/inbox/` | Zero-touch partner file ingestion triggered by S3 ObjectCreated &rarr; SQS &rarr; Beat |
 
 </div>
 
@@ -266,10 +267,10 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-    A["Stage 1: Intake\n1. Upload Â· 2. Standardise\n19. Beta Anomaly AI"] --> B["Stage 2: Hygiene\n3. Rules Â· 4. CASS\n5. NCOA Â· 20. Fuzzy AI"]
-    B --> C["Stage 3-4: Match\n6. Media Â· 7. Universe\n8. Match Â· 9. Split"]
-    C --> D["Stage 5: Suppress\n10. Global Â· 11. State\n12. Dedupe Â· 13. Client"]
-    D --> E["Stage 6-7: Output\n14. Seeds Â· 15. AI Cap\n16-18. CSV & PDFs"]
+    A["Stage 1: Intake\n1. Upload &middot; 2. Standardise\n19. Beta Anomaly AI"] --> B["Stage 2: Hygiene\n3. Rules &middot; 4. CASS\n5. NCOA &middot; 20. Fuzzy AI"]
+    B --> C["Stage 3-4: Match\n6. Media &middot; 7. Universe\n8. Match &middot; 9. Split"]
+    C --> D["Stage 5: Suppress\n10. Global &middot; 11. State\n12. Dedupe &middot; 13. Client"]
+    D --> E["Stage 6-7: Output\n14. Seeds &middot; 15. AI Cap\n16-18. CSV & PDFs"]
 ```
 
 </div>
@@ -280,7 +281,7 @@ flowchart LR
 
 | Architectural Mechanism | Design &amp; Business Guarantee |
 |---|---|
-| **100% Visual-Order Loop** | Executes `for node in sorted(nodes_json, key=order)` â€” dragging `NCOA` above `CASS` or inserting Custom Python/SQL executes in exact visual order |
+| **100% Visual-Order Loop** | Executes `for node in sorted(nodes_json, key=order)` &mdash; dragging `NCOA` above `CASS` or inserting Custom Python/SQL executes in exact visual order |
 | **Maker-Checker Circuit Breaker** | Breaching `stop_pct` pauses job (`NEEDS_REVIEW`) and saves `.parquet` checkpoint; `DATA_OPS` requests override, second-person `ADMIN` approves in `/approvals` |
 | **Python AST &amp; SQL Sandboxes** | Python permits `{polars, re, math, datetime}` (blocks `os`/`open`/`eval`); SQL permits read-only `SELECT`/`WITH` queries only |
 | **Rules Sandbox (`/rules`)** | Dry-runs draft rules/thresholds against historical runs in memory with zero DB/S3 mutation |
@@ -313,7 +314,7 @@ flowchart LR
 | **Production Propensity** | Logistic (`marketflow-propensity-v1`) | `HIGH`/`MEDIUM`/`LOW` tiers + `TOP_PROPENSITY` ranking |
 | **Experimental Responder** | `HistGradientBoosting` (`400k` rows, `ROC-AUC = 0.8443`) | Beta US-State &amp; Age conversion scoring in DBM Reports |
 | **Beta Anomaly &amp; Fuzzy CASS** | `IsolationForest` (`F1 = 0.9524`), `TF-IDF` (`92.5%` repair) | Bot anomaly flagging (`AI_ANOMALY_RISK_HIGH`) &amp; street typo repair |
-| **1M Core Polars Pipeline** | **`51.74 seconds`** (`17:03:14` â†’ `17:04:06 IST`) | Wrote 6 Parquet checkpoints + `final_mail_file.csv` (`127.89 MB`) + `rejects` (`44.17 MB`) |
+| **1M Core Polars Pipeline** | **`51.74 seconds`** (`17:03:14` &rarr; `17:04:06 IST`) | Wrote 6 Parquet checkpoints + `final_mail_file.csv` (`127.89 MB`) + `rejects` (`44.17 MB`) |
 | **1M End-to-End Celery Task** | **`297.17 seconds` (`4m 57s`)** | Persisted RDS lineage, AI scores, Compliance/Seed PDFs, DBM `#440`, SES email |
 
 </div>
@@ -330,8 +331,8 @@ flowchart LR
     RAW --> PIPE["Polars Worker\n+ Parquet Checkpoints"]
     REF["S3: reference + Acxiom RDS\nCASS / NCOA / Suppressions"] --> PIPE
     SEED["S3: seed-decoy + RDS\nFMG QA Seeds"] --> PIPE
-    PIPE --> OUT["S3: outputs\nMail CSV Â· Rejects Â· PDFs"]
-    PIPE --> CRM["Company CRM RDS\nRuns Â· Lineage Â· DBM"]
+    PIPE --> OUT["S3: outputs\nMail CSV &middot; Rejects &middot; PDFs"]
+    PIPE --> CRM["Company CRM RDS\nRuns &middot; Lineage &middot; DBM"]
 ```
 
 </div>

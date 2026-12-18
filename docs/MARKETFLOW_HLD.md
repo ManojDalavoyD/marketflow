@@ -23,6 +23,7 @@
     padding: 0;
     font-size: 19pt;
   }
+  .hero-banner code { background: rgba(255,255,255,0.18); color: #ffffff; padding: 1px 5px; border-radius: 4px; }
   .hero-meta {
     font-size: 8.8pt;
     color: #dbeafe;
