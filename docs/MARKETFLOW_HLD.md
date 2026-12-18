@@ -6,8 +6,8 @@
   body {
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
     color: #0f172a;
-    line-height: 1.46;
-    font-size: 9.5pt;
+    line-height: 1.45;
+    font-size: 9.4pt;
   }
   .hero-banner {
     background: linear-gradient(135deg, #0f172a 0%, #1e3a8a 60%, #1d4ed8 100%);
@@ -70,8 +70,24 @@
     border-radius: 0 8px 8px 0;
     padding: 8px 12px;
     margin: 8px 0 10px 0;
-    font-size: 9pt;
+    font-size: 8.9pt;
     color: #1e293b;
+  }
+  .example-box {
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-left: 4px solid #0284c7;
+    border-radius: 0 8px 8px 0;
+    padding: 8px 11px;
+    margin: 7px 0 10px 0;
+    font-size: 8.7pt;
+    color: #1e293b;
+  }
+  .example-box strong.ex-title {
+    display: block;
+    color: #0369a1;
+    font-size: 9pt;
+    margin-bottom: 4px;
   }
   h2 {
     font-size: 13pt;
@@ -92,7 +108,7 @@
     color: #334155;
     text-align: justify;
   }
-  ul {
+  ul, ol {
     margin: 4px 0 8px 0;
     padding-left: 18px;
   }
@@ -104,7 +120,7 @@
     width: 100%;
     border-collapse: collapse;
     margin: 4px 0 9px 0;
-    font-size: 8.4pt;
+    font-size: 8.3pt;
   }
   th {
     background-color: #1e3a8a;
@@ -127,10 +143,21 @@
     border-radius: 3px;
     font-size: 8pt;
   }
+  pre {
+    background: #0f172a;
+    color: #e2e8f0;
+    border-radius: 6px;
+    padding: 7px 10px;
+    font-size: 7.8pt;
+    line-height: 1.38;
+    margin: 5px 0 8px 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
   .mermaid svg {
     width: 100% !important;
     max-width: 100% !important;
-    max-height: 195px !important;
+    max-height: 185px !important;
     height: auto !important;
     display: block;
     margin: 0 auto;
@@ -140,7 +167,7 @@
       break-after: avoid !important;
       page-break-after: avoid !important;
     }
-    img, svg, table, thead, tbody, tr, pre, blockquote, .mermaid, .keep-together, .diagram-box, .tech-strip, .hero-banner, .callout {
+    img, svg, table, thead, tbody, tr, pre, blockquote, .mermaid, .keep-together, .diagram-box, .tech-strip, .hero-banner, .callout, .example-box {
       break-inside: avoid !important;
       page-break-inside: avoid !important;
     }
@@ -226,11 +253,22 @@ flowchart LR
 
 </div>
 
-### Executive Architectural Narrative
+### 1.1 Executive Architectural Narrative &amp; Design Philosophy
 
-MarketFlow is engineered as a cloud-native, multi-bank direct mail operations platform supporting 10 financial partner institutions, strict regulatory compliance, and 1,000,000+ row campaign batches. Rather than coupling file ingestion and heavy data hygiene to synchronous HTTP request handlers, the platform isolates interactive web traffic (`marketflow-dev-api` and `marketflow-dev-frontend`) from asynchronous batch compute (`marketflow-dev-worker` and `marketflow-dev-beat`).
+MarketFlow is engineered as a cloud-native, multi-bank direct mail operations platform supporting 10 financial partner institutions (including **Ally Financial Inc.**, **PNC Financial Services**, **Truist Financial Corp.**, **TD Bank N.A.**, **Capital One**, and **U.S. Bank**), strict regulatory compliance, and **1,000,000+ row** campaign batches. Rather than coupling file ingestion and heavy data hygiene to synchronous HTTP request handlers, the platform enforces a strict **Control Plane vs. Data Plane** separation:
 
-When an operator uploads a prospect file or drops a batch into an S3 partner inbox, FastAPI immediately verifies role permissions, writes the immutable raw payload to S3, creates a `QUEUED` job record in PostgreSQL, and dispatches the run ID to ElastiCache Redis. This ensures sub-second UI responsiveness while allowing dedicated Polars workers to execute postal standardization, household deduplication, AI scoring, and PDF certificate generation reliably in the background.
+- **Interactive Control Plane (`marketflow-dev-api` &amp; `marketflow-dev-frontend`):** Handles JWT authentication, 4-role RBAC enforcement, campaign CRUD, Pipeline Designer graph persistence, pre-flight intake checks, and real-time job waterfall polling. Every HTTP request returns in milliseconds.
+- **Asynchronous Data Plane (`marketflow-dev-worker` &amp; `marketflow-dev-beat`):** Executes multi-megabyte Polars DataFrame pipelines, USPS CASS postal standardization, NCOA mover updates, household deduplication, ML propensity scoring, and PDF certificate generation completely out-of-band.
+
+<div class="example-box keep-together">
+  <strong class="ex-title">End-to-End Walkthrough Example: Submitting a 1,000,000-Row Ally Financial Campaign</strong>
+  <ol>
+    <li><strong>Browser Upload:</strong> A <code>DATA_OPS</code> operator selects <code>ALLY_1M_DEMO_2026</code> in <code>/intake</code> and drops <code>ally_1000000_1m_80pct.csv</code> (90.52 MB).</li>
+    <li><strong>FastAPI Pre-Checks:</strong> <code>marketflow-dev-api</code> computes the SHA-256 checksum, verifies UTF-8 encoding and partner column mappings, streams the immutable file to <code>s3://marketflow-dev-raw/runs/run_467/raw_input.csv</code>, inserts a <code>QUEUED</code> row into <code>marketflow-dev-pg</code>, and pushes <code>execute_run_task.delay(467)</code> to Redis.</li>
+    <li><strong>Immediate HTTP Response:</strong> FastAPI returns <code>HTTP 201 Created</code> in &lt;2 seconds so the browser redirects to <code>/runs/467</code> without hitting the AWS ALB 60-second idle timeout.</li>
+    <li><strong>Background Execution:</strong> <code>marketflow-dev-worker</code> pulls Job #467 from Redis, runs all 18+ pipeline stages in Polars in <strong>51.74 seconds</strong>, writes output CSVs and compliance PDFs to S3, persists lineage to RDS, and emails the DBM summary via Amazon SES.</li>
+  </ol>
+</div>
 
 <div class="page-break"></div>
 
@@ -257,17 +295,26 @@ flowchart LR
 | **`ALB-SG` (Security Group)** | Resource-level, **Stateful** | Allows `:80/:443` from `0.0.0.0/0`; return traffic allowed automatically |
 | **`ECS-SG` (Security Group)** | ENI-level (`awsvpc`), **Stateful** | Allows `:8000` (API) &amp; `:80` (Frontend) **only from `ALB-SG`** |
 | **`Data-SG` (Security Group)** | RDS &amp; Redis, **Stateful** | Allows `:5432` (PostgreSQL) &amp; `:6379` (Redis) **only from `ECS-SG`** &amp; `SSM-SG` |
-| **VPC NACL** | Subnet-level, **Stateless** | Perimeter Allow/Deny filter evaluated in rule-number order |
+| **VPC NACL** | Subnet-level, **Stateless** | Perimeter Allow/Deny filter evaluated in rule-number order (requires explicit ephemeral `1024–65535` return rules) |
 | **KMS &amp; Secrets** | IAM Task Execution Role | Injects `DATABASE_URL`, `ACXIOM_DATABASE_URL`, `JWT_SECRET_KEY`, `PII_ENCRYPTION_KEY` |
 
 </div>
 
 ### 2.2 How ALB Reaches Private ECS Tasks &amp; Zero-Trust Controls
 
-All ECS Fargate containers run in `awsvpc` network mode inside private VPC subnets with no public IP addresses assigned. Because the public subnets (hosting `marketflow-dev-alb`) and private subnets belong to the same `10.20.0.0/16` VPC CIDR, every route table contains an automatic `local` route that lets the ALB forward traffic directly to private task ENIs over AWS's internal backbone without traversing the Internet Gateway or a NAT Gateway.
+All ECS Fargate containers run in `awsvpc` network mode inside private VPC subnets (`10.20.10.0/24`, `10.20.11.0/24`) with **no public IP addresses assigned**. Because the public subnets (hosting `marketflow-dev-alb`) and private subnets belong to the same `10.20.0.0/16` VPC CIDR, every route table contains an automatic `local` route (`10.20.0.0/16 -> local`). This enables the ALB to forward HTTP packets directly to private ECS task ENIs over AWS's internal software-defined network without traversing the Internet Gateway or a NAT Gateway.
 
-- **Path-Based Target Routing:** ALB Listener Rules inspect every Layer-7 request: paths matching `/api/*`, `/docs`, `/health`, and `/openapi.json` route to the FastAPI Target Group (`:8000`), while all remaining UI routes (`/*`) route to the Nginx SPA Target Group (`:80`).
+- **Stateful vs. Stateless Defense-in-Depth:** Security Groups (`ALB-SG -> ECS-SG -> Data-SG`) are **stateful** allow-lists—when `ALB-SG` forwards a packet to `ECS-SG:8000`, the return response is automatically permitted. Network ACLs operate at the subnet boundary and are **stateless**, acting as a coarse outer perimeter that blocks unauthorized port scans before traffic ever reaches an ENI.
 - **Secrets &amp; Bastion Governance:** Database credentials, Fernet PII encryption keys, and JWT secrets are stored in AWS Secrets Manager encrypted with KMS and injected into ECS containers at startup. Administrative pgAdmin access to private RDS instances is permitted solely through AWS Systems Manager (SSM) Session Manager port-forwarding, eliminating open SSH (`port 22`) exposure.
+
+<div class="example-box keep-together">
+  <strong class="ex-title">Concrete ALB Layer-7 Routing &amp; Security Group Hop Example</strong>
+  <ul>
+    <li><strong>UI Request:</strong> <code>GET http://marketflow-dev-alb-...amazonaws.com/pipeline-designer</code> &rarr; matches default rule <code>/*</code> &rarr; forwarded by ALB to private Nginx container ENI <code>10.20.10.42:80</code> (allowed because source is <code>ALB-SG</code>).</li>
+    <li><strong>API Request:</strong> <code>POST http://marketflow-dev-alb-...amazonaws.com/api/runs/467/approve</code> &rarr; matches priority rule <code>/api/*</code> &rarr; forwarded by ALB to private FastAPI ENI <code>10.20.11.18:8000</code>.</li>
+    <li><strong>Blocked Direct Probe:</strong> Any external attempt to reach RDS port <code>5432</code> or Redis port <code>6379</code> is dropped at both the private subnet route table and <code>Data-SG</code>, which accepts connections <strong>only</strong> from <code>ECS-SG</code> or <code>SSM-SG</code>.</li>
+  </ul>
+</div>
 
 <div class="page-break"></div>
 
@@ -299,11 +346,20 @@ flowchart LR
 
 </div>
 
-### 3.2 Task Distribution &amp; Backpressure Mechanics
+### 3.2 Task Distribution, Backpressure &amp; S3 Auto-Intake Mechanics
 
-MarketFlow separates **job-level orchestration** (handled by Celery and ElastiCache Redis) from **row-level parallelism** (handled inside each worker by Polars and Apache Arrow). When multiple banks submit campaigns simultaneously, FastAPI enqueues lightweight task messages into Redis, and each free `ForkPoolWorker` process pulls exactly one job at a time. Remaining jobs stay safely queued in Redis (`QUEUED` status in Jobs Overview) until a worker process finishes, preventing memory contention across concurrent large runs.
+MarketFlow separates **job-level orchestration** (handled by Celery and ElastiCache Redis) from **row-level parallelism** (handled inside each worker by Polars and Apache Arrow). When multiple banks submit campaigns simultaneously, FastAPI enqueues lightweight JSON task messages into Redis, and each free `ForkPoolWorker` process pulls exactly one job at a time. Remaining jobs stay safely queued in Redis (`QUEUED` status in Jobs Overview) until a worker process finishes, preventing out-of-memory (OOM) contention across concurrent large runs.
 
-For automated partner feeds, S3 `ObjectCreated` notifications publish events to Amazon SQS (`marketflow-dev-s3-intake-events`). Every 60 seconds, `marketflow-dev-beat` triggers `consume_sqs_intake_task`, which resolves the partner bank from its `partners/{code}/inbox/` prefix, binds its active layout and published pipeline, and dispatches `execute_run_task` into the exact same Redis queue. Horizontal throughput scales linearly simply by increasing the `marketflow-dev-worker` ECS `desiredCount` with zero code changes.
+For automated partner feeds, S3 `ObjectCreated` notifications publish events to Amazon SQS (`marketflow-dev-s3-intake-events`). Every 60 seconds, `marketflow-dev-beat` triggers `consume_sqs_intake_task`, which resolves the partner bank from its `partners/{code}/inbox/` prefix, binds its active layout and published pipeline, archives the file to `marketflow-dev-raw`, and dispatches `execute_run_task` into the exact same Redis queue. Horizontal throughput scales linearly simply by increasing `marketflow-dev-worker` ECS `desiredCount` with zero code changes.
+
+<div class="example-box keep-together">
+  <strong class="ex-title">Concrete Examples: Redis Task Message &amp; S3 Auto-Intake Event Flow</strong>
+  <p><strong>1. UI-Triggered Celery Dispatch (Redis Queue):</strong> When an operator launches Job #467, FastAPI pushes a tiny JSON payload (~250 bytes) to Redis instead of passing 90.52 MB of CSV data through the broker:</p>
+  <pre>{"task": "app.tasks.execute_run_task", "id": "c7a9-4e11-9b02", "args": [467], "kwargs": {"resume_from_stage": null}}</pre>
+  <p><strong>2. Zero-Touch S3 Auto-Intake (TD Bank Example):</strong> Dropping a file into S3 triggers automated ingestion within 60 seconds:</p>
+  <pre>aws s3 cp tdbank_q4_500.csv s3://marketflow-dev-landing/partners/tdbank/inbox/tdbank_q4_500.csv --region ap-southeast-2</pre>
+  <p>S3 emits an <code>s3:ObjectCreated:Put</code> event to SQS &rarr; <code>marketflow-dev-beat</code> reads the <code>partners/tdbank/inbox/</code> prefix &rarr; resolves Partner <code>TDBANK</code> &rarr; creates a new Run in RDS &rarr; dispatches <code>execute_run_task</code> to Redis.</p>
+</div>
 
 <div class="page-break"></div>
 
@@ -334,11 +390,25 @@ flowchart LR
 
 </div>
 
-### 4.2 Business Rationale &amp; Checkpoint Recovery
+### 4.2 Business Rationale &amp; Record-Level Transformation Examples
 
-Traditional direct-mail engines hardcode stage execution order, forcing every partner into a rigid sequence. MarketFlow's **100% Visual-Order Engine** gives Operations full control: DataOps can reorder `NCOA` ahead of `CASS`, run regulatory state exclusions before paid postal hygiene, or insert custom Python/SQL business rules directly in Pipeline Designer. Only nodes `1. File Upload` and `2. File Standardisation` are locked to guarantee schema and SHA-256 integrity.
+Traditional direct-mail engines hardcode stage execution order, forcing every bank into a rigid sequence. MarketFlow's **100% Visual-Order Engine** gives DataOps full control: operators can reorder `NCOA` ahead of `CASS`, run regulatory state exclusions before paid postal hygiene, or insert custom Python/SQL business rules directly in Pipeline Designer. Only nodes `1. File Upload` and `2. File Standardisation` are locked to guarantee schema and SHA-256 integrity.
 
-To protect against corrupted partner files, every stage evaluates `rejected_pct` against configured `warn_pct` and `stop_pct` thresholds. Breaching `stop_pct` halts execution in `NEEDS_REVIEW` and persists a stage `.parquet` checkpoint in S3. A `DATA_OPS` user can inspect exact drop reasons and request an override, which requires second-person `ADMIN` approval in `/approvals` before resuming cleanly from that checkpoint.
+<div class="example-box keep-together">
+  <strong class="ex-title">Concrete Record Transformation &amp; Custom Widget Examples</strong>
+  <ul>
+    <li><strong>CASS &amp; NCOA Postal Hygiene:</strong> Input <code>"123 main st, chicago, il, 60601"</code> is standardized against Acxiom USPS CASS reference to <code>"123 MAIN ST, CHICAGO, IL 60601-1234"</code>. If an NCOA mover match exists, the forwarding address is applied and flagged <code>Standardized / Updated</code>.</li>
+    <li><strong>Household Deduplication (1 Mail Per Roof):</strong> Two records at <code>"742 EVERGREEN TER, IL"</code> &mdash; a <code>MEMBER</code> (priority 1) and a <code>PROSPECT</code> (priority 2) &mdash; are grouped by normalized address key; the Member passes and the Prospect drops with <code>DEDUPE_HOUSEHOLD_MERGED</code>.</li>
+    <li><strong>Custom Python AST Widget (Tier Filter):</strong> Rejects records below target age/tier using vectorized Polars:<br>
+    <code>df = df.with_columns(pl.when(pl.col("age") &lt; 25).then(pl.lit("CUSTOM_AGE_MIN")).otherwise(pl.col("drop_reason")).alias("drop_reason"))</code></li>
+    <li><strong>Custom SQL Widget (Read-Only Enrichment):</strong> Executes inside an isolated SQLite/DuckDB-style read-only context:<br>
+    <code>SELECT *, CASE WHEN state IN ('TX','GA') THEN 'PRIORITY_SOUTH' ELSE 'STANDARD' END AS geo_tier FROM records</code></li>
+  </ul>
+</div>
+
+<div class="callout keep-together">
+  <strong>Maker-Checker Circuit Breaker Example:</strong> Suppose a PNC file has <code>500</code> rows and <code>496</code> are rejected at Stage 12 Deduplication (<code>99.2%</code> &gt; <code>stop_pct: 20%</code>). The worker halts execution in <code>NEEDS_REVIEW</code> and persists a Stage 12 <code>.parquet</code> checkpoint in S3. A <code>DATA_OPS</code> user inspects the drop breakdown and clicks <em>Request Override</em>, which requires a separate <code>ADMIN</code> user to approve in <code>/approvals</code> before the worker resumes from Stage 13 without re-running Stages 1–12.
+</div>
 
 <div class="page-break"></div>
 
@@ -371,11 +441,26 @@ flowchart LR
 
 </div>
 
-### 5.2 AI/ML Governance &amp; Benchmark Takeaways
+### 5.2 AI/ML Governance &amp; 1,000,000-Row Waterfall Breakdown
 
-MarketFlow embeds machine learning at three operational checkpoints without sacrificing deterministic auditability. At intake, `IsolationForest` inspects structural token, ZIP, and birth-year distributions to catch synthetic or bot-generated partner files (`AI_ANOMALY_RISK_HIGH`). Post-CASS, the `TF-IDF` Cosine Similarity model recovers misspelled street names against `691` standardized USPS reference records (`92.5%` repair accuracy). Finally, at selection and reporting, `marketflow-propensity-v1` and the `400k`-row `HistGradientBoosting` Beta model provide both ranked mail selection (`TOP_PROPENSITY`) and per-state conversion forecasts.
+MarketFlow embeds machine learning at three operational checkpoints without sacrificing deterministic auditability. At intake, `IsolationForest` inspects structural token, ZIP, and birth-year distributions to catch synthetic or bot-generated partner files (`AI_ANOMALY_RISK_HIGH`). Post-CASS, the `TF-IDF` Cosine Similarity model recovers misspelled street names against `691` standardized USPS reference records (`92.5%` repair accuracy, e.g., repairing `"450 OAKWOD AVE"` &rarr; `"450 OAKWOOD AVE"` before strict postal matching). Finally, `marketflow-propensity-v1` and the `400k`-row `HistGradientBoosting` Beta model provide ranked mail selection (`TOP_PROPENSITY`) and per-state conversion forecasts.
 
-On live AWS ECS Fargate (`marketflow-dev-worker:6`), executing `1,000,000` rows (`90.52 MB`) through all validation, CASS, NCOA, state exclusion, household deduplication, seed injection, and selection filters completed core Polars processing in **`51.74 seconds`**, producing `800,002` mailable records (`$520,001.30` estimated mail spend) and full RDS/PDF/SES persistence in **`4m 57s`**.
+<div class="example-box keep-together">
+  <strong class="ex-title">Live AWS Benchmark Example: Ally Financial 1,000,000-Row Run (Job #467)</strong>
+  <table>
+    <thead>
+      <tr><th>Stage / Milestone</th><th>Records In</th><th>Passed</th><th>Dropped &amp; Exact Reason Codes</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><strong>Stage 1: Intake &amp; Standardisation</strong></td><td>1,000,000</td><td>1,000,000</td><td>0 drops (90.52 MB CSV validated &amp; normalized)</td></tr>
+      <tr><td><strong>Stage 2: Client Validation Rules</strong></td><td>1,000,000</td><td>940,000</td><td>-60,000 (<code>VAL_JUNK_VALUE</code> 20k, <code>VAL_AGE_OUT_OF_RANGE</code> 20k, <code>VAL_INVALID_ZIP</code> 10k, <code>VAL_INVALID_STATE</code> 10k)</td></tr>
+      <tr><td><strong>Stage 2: CASS + NCOA Hygiene</strong></td><td>940,000</td><td>940,000</td><td>0 drops (all 940k addresses verified/standardized)</td></tr>
+      <tr><td><strong>Stage 5: Regulatory State Filter</strong></td><td>940,000</td><td>880,000</td><td>-60,000 (<code>SUPP_REGULATORY_STATE_EXCLUSION</code> across NY, FL, MA)</td></tr>
+      <tr><td><strong>Stage 5: Household Deduplication</strong></td><td>880,000</td><td>800,000</td><td>-80,000 (<code>DEDUPE_DUPLICATE</code> 40k exact + <code>DEDUPE_HOUSEHOLD_MERGED</code> 40k)</td></tr>
+      <tr><td><strong>Stage 6–7: Seeds &amp; Final Output</strong></td><td>800,000</td><td><strong>800,002</strong></td><td>+2 FMG QA Seeds injected &rarr; <strong>127.89 MB</strong> mail CSV (<strong>$520,001.30</strong> est. spend) + <strong>44.17 MB</strong> rejects CSV</td></tr>
+    </tbody>
+  </table>
+</div>
 
 <div class="page-break"></div>
 
@@ -409,8 +494,26 @@ flowchart LR
 
 </div>
 
-### 6.2 Dual-Database Isolation &amp; Compliance Architecture
+### 6.2 Dual-Database Isolation, S3 Data Lake Layout &amp; PII Masking Examples
 
 Separating Company CRM state (`marketflow-dev-pg`) from third-party Acxiom reference and suppression tables (`leadflow-db`) mirrors real-world banking governance boundaries: external postal/DNC feeds can be refreshed independently without risking operational campaign or run-history tables. Dynamic S3 overlays in `marketflow-dev-reference` (`cass/`, `ncoa/`) and `marketflow-dev-seed-decoy` merge seamlessly with RDS tables at runtime so operations can drop updated reference or seed files without database migrations.
 
-Across every UI screen, API endpoint, and CSV export, 4-role RBAC (`ADMIN`, `DATA_OPS`, `ANALYST`, `READ_ONLY`) enforces partner isolation and dynamic PII masking. Every run produces an immutable `compliance_certificate.pdf`, a `seed_decoy_qa_report.pdf`, and an automated DBM Team summary dispatched via Amazon SES.
+<div class="example-box keep-together">
+  <strong class="ex-title">Concrete 5-Bucket S3 Key Hierarchy &amp; Role-Based PII Masking Examples</strong>
+  <p><strong>S3 Object Paths (Run #467):</strong></p>
+  <ul>
+    <li><code>s3://marketflow-dev-landing/partners/ally/inbox/ally_1m.csv</code> &mdash; Automated partner drop zone</li>
+    <li><code>s3://marketflow-dev-raw/runs/run_467/raw_input.csv</code> &mdash; Immutable SHA-256 archived source file</li>
+    <li><code>s3://marketflow-dev-outputs/runs/run_467/final_mail_file.csv</code> &amp; <code>compliance_certificate.pdf</code> &mdash; Mailable output, rejects, stage <code>.parquet</code> checkpoints, and audit PDFs</li>
+  </ul>
+  <table>
+    <thead>
+      <tr><th>Field</th><th><code>ADMIN</code> / <code>DATA_OPS</code> (Unmasked)</th><th><code>ANALYST</code> / <code>READ_ONLY</code> (Masked)</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><strong>Customer Name</strong></td><td><code>JONATHAN CARTER</code></td><td><code>J*** C***</code></td></tr>
+      <tr><td><strong>Street Address</strong></td><td><code>1420 PEACHTREE ST NW</code></td><td><code>*** PEACHTREE ST NW</code></td></tr>
+      <tr><td><strong>Date of Birth</strong></td><td><code>1984-07-12</code></td><td><code>****-**-12</code></td></tr>
+    </tbody>
+  </table>
+</div>
