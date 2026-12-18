@@ -96,6 +96,7 @@
   .mermaid svg {
     width: 100% !important;
     max-width: 100% !important;
+    max-height: 205px !important;
     height: auto !important;
     display: block;
     margin: 0 auto;
@@ -225,11 +226,11 @@ flowchart TD
 <div class="diagram-box keep-together">
 
 ```mermaid
-flowchart TD
-    A["Stage 1: Locked Intake\n1. File Upload · 2. Standardisation · 19. Beta Anomaly AI"] --> B["Stage 2: Rules & Hygiene\n3. Client Rules · 4. CASS · 5. NCOA · 20. Beta Fuzzy AI"]
-    B --> C["Stage 3-4: Match & Split\n6. Media Link · 7. Universe · 8. Member Match · 9. Split"]
-    C --> D["Stage 5: Suppression & Dedupe\n10. Global · 11. State Filter · 12. Dedupe · 13. Client Supp"]
-    D --> E["Stage 6-7: Selection & Output\n14. Seed/Decoy · 15. AI Propensity · 16-18. Output CSV & PDFs"]
+flowchart LR
+    A["Stage 1: Intake\n1. Upload · 2. Standardise\n19. Beta Anomaly AI"] --> B["Stage 2: Hygiene\n3. Rules · 4. CASS\n5. NCOA · 20. Fuzzy AI"]
+    B --> C["Stage 3-4: Match\n6. Media · 7. Universe\n8. Match · 9. Split"]
+    C --> D["Stage 5: Suppress\n10. Global · 11. State\n12. Dedupe · 13. Client"]
+    D --> E["Stage 6-7: Output\n14. Seeds · 15. AI Cap\n16-18. CSV & PDFs"]
 ```
 
 </div>
